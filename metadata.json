@@ -1,0 +1,6 @@
+{
+  "name": "Flashcards de Inglês (Estilo Anki)",
+  "description": "Aplicativo web em arquivo HTML único para criar flashcards de inglês com imagens do Unsplash e exportar para o Anki.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

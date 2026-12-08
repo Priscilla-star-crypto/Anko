@@ -1,0 +1,1553 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Flashcards de Inglês — Estilo Anki</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #f5f6f8;
+      --surface: #ffffff;
+      --surface-subtle: #f0f2f5;
+      --border: #dfe3ea;
+      --text: #181c23;
+      --text-muted: #5a6475;
+      --primary: #2563eb;
+      --primary-hover: #1d4ed8;
+      --primary-contrast: #ffffff;
+      --primary-soft: rgba(37, 99, 235, 0.12);
+      --danger: #dc2626;
+      --danger-hover: #b91c1c;
+      --danger-soft: rgba(220, 38, 38, 0.1);
+      --success: #15803d;
+      --success-soft: rgba(21, 128, 61, 0.12);
+      --focus-ring: #2563eb;
+      --shadow: 0 2px 10px rgba(15, 23, 42, 0.06);
+      --radius: 12px;
+      --radius-sm: 8px;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0f1217;
+        --surface: #181d25;
+        --surface-subtle: #202733;
+        --border: #2c3545;
+        --text: #f1f5f9;
+        --text-muted: #9aa5b8;
+        --primary: #3b82f6;
+        --primary-hover: #60a5fa;
+        --primary-contrast: #0b1120;
+        --primary-soft: rgba(59, 130, 246, 0.18);
+        --danger: #ef4444;
+        --danger-hover: #f87171;
+        --danger-soft: rgba(239, 68, 68, 0.15);
+        --success: #22c55e;
+        --success-soft: rgba(34, 197, 94, 0.16);
+        --focus-ring: #60a5fa;
+        --shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
+      }
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    html,
+    body {
+      margin: 0;
+      padding: 0;
+      background-color: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      font-size: 16px;
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    a {
+      color: var(--primary);
+      text-decoration: underline;
+      text-underline-offset: 2px;
+    }
+
+    a:hover {
+      color: var(--primary-hover);
+    }
+
+    :focus-visible {
+      outline: 3px solid var(--focus-ring);
+      outline-offset: 2px;
+    }
+
+    .container {
+      max-width: 820px;
+      margin: 0 auto;
+      padding: 20px 16px 48px;
+    }
+
+    header.app-header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 18px;
+    }
+
+    .brand h1 {
+      margin: 0;
+      font-size: 1.45rem;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+    }
+
+    .brand p {
+      margin: 2px 0 0;
+      color: var(--text-muted);
+      font-size: 0.92rem;
+    }
+
+    .card-box {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow);
+      padding: 18px;
+      margin-bottom: 18px;
+    }
+
+    .tabs {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 8px;
+      margin-bottom: 18px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      padding: 6px;
+      border-radius: var(--radius);
+    }
+
+    .tab-btn {
+      min-height: 44px;
+      border: none;
+      background: transparent;
+      color: var(--text-muted);
+      font-family: inherit;
+      font-size: 0.95rem;
+      font-weight: 600;
+      border-radius: var(--radius-sm);
+      cursor: pointer;
+      padding: 8px 10px;
+      transition: background-color 0.15s ease, color 0.15s ease;
+    }
+
+    .tab-btn:hover {
+      background: var(--surface-subtle);
+      color: var(--text);
+    }
+
+    .tab-btn[aria-selected="true"] {
+      background: var(--primary);
+      color: var(--primary-contrast);
+    }
+
+    .panel[hidden] {
+      display: none;
+    }
+
+    .section-title {
+      margin: 0 0 14px;
+      font-size: 1.15rem;
+      font-weight: 700;
+    }
+
+    .form-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 12px;
+    }
+
+    .field {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      margin-bottom: 12px;
+    }
+
+    label {
+      font-size: 0.9rem;
+      font-weight: 600;
+    }
+
+    input[type="text"] {
+      width: 100%;
+      min-height: 44px;
+      padding: 10px 12px;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      background: var(--bg);
+      color: var(--text);
+      font-family: inherit;
+      font-size: 1rem;
+    }
+
+    input::placeholder {
+      color: var(--text-muted);
+      opacity: 0.8;
+    }
+
+    .row-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      align-items: center;
+    }
+
+    button.btn {
+      min-height: 44px;
+      padding: 10px 16px;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      background: var(--surface-subtle);
+      color: var(--text);
+      font-family: inherit;
+      font-size: 0.95rem;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      transition: background-color 0.15s ease, border-color 0.15s ease, transform 0.1s ease;
+    }
+
+    button.btn:hover:not(:disabled) {
+      background: var(--border);
+    }
+
+    button.btn:active:not(:disabled) {
+      transform: translateY(1px);
+    }
+
+    button.btn:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+
+    button.btn-primary {
+      background: var(--primary);
+      border-color: var(--primary);
+      color: var(--primary-contrast);
+    }
+
+    button.btn-primary:hover:not(:disabled) {
+      background: var(--primary-hover);
+      border-color: var(--primary-hover);
+    }
+
+    button.btn-danger {
+      background: var(--danger-soft);
+      border-color: transparent;
+      color: var(--danger);
+    }
+
+    button.btn-danger:hover:not(:disabled) {
+      background: var(--danger);
+      color: #ffffff;
+    }
+
+    .alert {
+      padding: 12px 14px;
+      border-radius: var(--radius-sm);
+      font-size: 0.92rem;
+      font-weight: 500;
+      margin-top: 12px;
+      border: 1px solid transparent;
+    }
+
+    .alert[hidden] {
+      display: none;
+    }
+
+    .alert-error {
+      background: var(--danger-soft);
+      color: var(--danger);
+      border-color: rgba(220, 38, 38, 0.25);
+    }
+
+    .alert-success {
+      background: var(--success-soft);
+      color: var(--success);
+      border-color: rgba(21, 128, 61, 0.25);
+    }
+
+    .alert-info {
+      background: var(--primary-soft);
+      color: var(--primary);
+      border-color: rgba(37, 99, 235, 0.25);
+    }
+
+    .image-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 10px;
+      margin-top: 14px;
+    }
+
+    .thumb-btn {
+      position: relative;
+      padding: 0;
+      border: 3px solid transparent;
+      border-radius: var(--radius-sm);
+      overflow: hidden;
+      background: var(--surface-subtle);
+      cursor: pointer;
+      aspect-ratio: 4 / 3;
+      min-height: 44px;
+      transition: border-color 0.15s ease, transform 0.15s ease;
+    }
+
+    .thumb-btn img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+
+    .thumb-btn:hover {
+      border-color: var(--text-muted);
+    }
+
+    .thumb-btn[aria-pressed="true"] {
+      border-color: var(--primary);
+      box-shadow: 0 0 0 3px var(--primary-soft);
+    }
+
+    .thumb-badge {
+      position: absolute;
+      bottom: 6px;
+      right: 6px;
+      background: var(--primary);
+      color: var(--primary-contrast);
+      font-size: 0.75rem;
+      font-weight: 700;
+      padding: 3px 8px;
+      border-radius: 6px;
+      display: none;
+    }
+
+    .thumb-btn[aria-pressed="true"] .thumb-badge {
+      display: inline-block;
+    }
+
+    .selected-credit {
+      margin-top: 10px;
+      font-size: 0.88rem;
+      color: var(--text-muted);
+    }
+
+    .save-bar {
+      margin-top: 16px;
+      padding-top: 14px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    /* Study Mode */
+    .study-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 14px;
+    }
+
+    .study-counter {
+      font-size: 0.95rem;
+      font-weight: 600;
+      color: var(--text-muted);
+    }
+
+    .flashcard {
+      width: 100%;
+      min-height: 340px;
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      background: var(--bg);
+      padding: 16px;
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      gap: 16px;
+      font-family: inherit;
+      color: var(--text);
+      transition: border-color 0.15s ease, transform 0.15s ease;
+    }
+
+    .flashcard:hover {
+      border-color: var(--primary);
+    }
+
+    .flashcard-img-wrap {
+      width: 100%;
+      max-width: 460px;
+      aspect-ratio: 4 / 3;
+      border-radius: var(--radius-sm);
+      overflow: hidden;
+      background: var(--surface-subtle);
+    }
+
+    .flashcard-img-wrap img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+
+    .flashcard-back {
+      padding: 12px 16px;
+      border-top: 1px solid var(--border);
+      width: 100%;
+      max-width: 460px;
+      animation: fadeSlide 0.18s ease;
+    }
+
+    .flashcard-back[hidden] {
+      display: none;
+    }
+
+    .flashcard-word {
+      margin: 0;
+      font-size: 1.75rem;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      word-break: break-word;
+    }
+
+    .flashcard-translation {
+      margin: 6px 0 0;
+      font-size: 1.2rem;
+      color: var(--text-muted);
+      word-break: break-word;
+    }
+
+    .flashcard-hint {
+      font-size: 0.85rem;
+      color: var(--text-muted);
+    }
+
+    .study-credit {
+      margin-top: 10px;
+      font-size: 0.85rem;
+      color: var(--text-muted);
+      text-align: center;
+    }
+
+    .study-controls {
+      margin-top: 16px;
+      display: grid;
+      grid-template-columns: 1fr 1.2fr 1fr;
+      gap: 10px;
+    }
+
+    /* Cards List & Export */
+    .export-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-bottom: 16px;
+      padding-bottom: 16px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .card-list {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .card-item {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      padding: 10px;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      background: var(--bg);
+    }
+
+    .card-item-thumb {
+      width: 84px;
+      height: 64px;
+      border-radius: 6px;
+      object-fit: cover;
+      flex-shrink: 0;
+      background: var(--surface-subtle);
+    }
+
+    .card-item-info {
+      flex: 1;
+      min-width: 0;
+    }
+
+    .card-item-word {
+      font-weight: 700;
+      font-size: 1.05rem;
+      word-break: break-word;
+    }
+
+    .card-item-translation {
+      color: var(--text-muted);
+      font-size: 0.95rem;
+      word-break: break-word;
+    }
+
+    .card-item-credit {
+      margin-top: 2px;
+      font-size: 0.8rem;
+      color: var(--text-muted);
+    }
+
+    .card-item-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      align-items: center;
+      flex-shrink: 0;
+    }
+
+    .btn-compact {
+      padding: 8px 11px;
+      font-size: 0.88rem;
+    }
+
+    .empty-state {
+      text-align: center;
+      padding: 36px 16px;
+      color: var(--text-muted);
+    }
+
+    .empty-state p {
+      margin: 0 0 14px;
+    }
+
+    @keyframes fadeSlide {
+      from {
+        opacity: 0;
+        transform: translateY(4px);
+      }
+      to {
+        opacity: 1;
+        transform: translateY(0);
+      }
+    }
+
+    @media (max-width: 640px) {
+      .form-grid {
+        grid-template-columns: 1fr;
+      }
+
+      .image-grid {
+        grid-template-columns: repeat(2, 1fr);
+      }
+
+      .study-controls {
+        grid-template-columns: 1fr 1fr;
+      }
+
+      .study-controls .btn-flip {
+        grid-column: 1 / -1;
+        order: -1;
+      }
+
+      .card-item {
+        flex-wrap: wrap;
+      }
+
+      .card-item-actions {
+        width: 100%;
+        display: flex;
+        justify-content: flex-end;
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      *,
+      *::before,
+      *::after {
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.01ms !important;
+        scroll-behavior: auto !important;
+      }
+    }
+  </style>
+</head>
+<body>
+  <main class="container">
+    <header class="app-header">
+      <div class="brand">
+        <h1>Flashcards de Inglês</h1>
+        <p>Crie cartões com imagens em segundos e exporte para o Anki</p>
+      </div>
+    </header>
+
+    <nav class="tabs" role="tablist" aria-label="Navegação principal">
+      <button type="button" class="tab-btn" role="tab" id="tab-create" aria-selected="true" aria-controls="panel-create">
+        Criar cartão
+      </button>
+      <button type="button" class="tab-btn" role="tab" id="tab-study" aria-selected="false" aria-controls="panel-study">
+        Estudar (<span id="study-count-badge">0</span>)
+      </button>
+      <button type="button" class="tab-btn" role="tab" id="tab-list" aria-selected="false" aria-controls="panel-list">
+        Cartões (<span id="list-count-badge">0</span>)
+      </button>
+    </nav>
+
+    <!-- Criar Cartão -->
+    <section class="card-box panel" id="panel-create" role="tabpanel" aria-labelledby="tab-create">
+      <h2 class="section-title">Novo cartão</h2>
+      <form id="create-form" novalidate>
+        <div class="field">
+          <label for="word-input">Palavra em português</label>
+          <div class="row-actions">
+            <input
+              id="word-input"
+              type="text"
+              style="flex: 1; min-width: 200px;"
+              placeholder="Ex.: maçã, cadeira, farol, montanha"
+              autocomplete="off"
+            />
+            <button type="button" class="btn btn-primary" id="search-btn">Buscar imagens</button>
+          </div>
+        </div>
+
+        <div class="alert" id="search-alert" role="status" aria-live="polite" hidden></div>
+
+        <div id="image-results" class="image-grid" role="group" aria-label="Resultados de imagens"></div>
+        <div class="selected-credit" id="selected-credit" hidden></div>
+
+        <div class="save-bar">
+          <span class="flashcard-hint" id="selected-hint">Busque e selecione 1 imagem para a frente do cartão.</span>
+          <button type="submit" class="btn btn-primary" id="save-card-btn">Salvar cartão</button>
+        </div>
+
+        <div class="alert" id="save-alert" role="status" aria-live="polite" hidden></div>
+      </form>
+    </section>
+
+    <!-- Modo de Estudo -->
+    <section class="card-box panel" id="panel-study" role="tabpanel" aria-labelledby="tab-study" hidden>
+      <div class="study-header">
+        <h2 class="section-title" style="margin: 0;">Modo de estudo</h2>
+        <span class="study-counter" id="study-counter">Cartão 0 de 0</span>
+      </div>
+
+      <div id="study-empty" class="empty-state">
+        <p>Você ainda não tem cartões salvos para estudar.</p>
+        <button type="button" class="btn btn-primary" id="go-create-from-study">Criar primeiro cartão</button>
+      </div>
+
+      <div id="study-stage" hidden>
+        <button
+          type="button"
+          class="flashcard"
+          id="flashcard-btn"
+          aria-live="polite"
+          aria-label="Cartão de estudo. Clique ou pressione Enter para virar."
+        >
+          <div class="flashcard-img-wrap">
+            <img id="study-image" src="" alt="Imagem do flashcard" />
+          </div>
+          <div class="flashcard-back" id="study-back" hidden>
+            <p class="flashcard-word" id="study-word"></p>
+            <p class="flashcard-translation" id="study-translation"></p>
+          </div>
+        </button>
+
+        <div class="study-credit" id="study-credit"></div>
+        <p class="study-credit" id="study-front-hint" style="margin-top: 4px;">Clique no cartão ou use &ldquo;Virar&rdquo; para ver a palavra.</p>
+
+        <div class="study-controls">
+          <button type="button" class="btn" id="prev-card-btn">Anterior</button>
+          <button type="button" class="btn btn-primary btn-flip" id="flip-card-btn">Virar</button>
+          <button type="button" class="btn" id="next-card-btn">Próximo</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Lista e Exportação -->
+    <section class="card-box panel" id="panel-list" role="tabpanel" aria-labelledby="tab-list" hidden>
+      <h2 class="section-title">Seus cartões</h2>
+
+      <div class="export-bar">
+        <button type="button" class="btn btn-primary" id="export-anki-btn">Exportar para o Anki (.txt)</button>
+        <button type="button" class="btn" id="sort-az-btn">Ordenar A–Z</button>
+        <button type="button" class="btn" id="export-json-btn">Backup em JSON</button>
+        <button type="button" class="btn" id="import-json-btn">Restaurar JSON</button>
+        <input type="file" id="import-json-input" accept="application/json,.json" hidden />
+      </div>
+
+      <div class="alert" id="list-alert" role="status" aria-live="polite" hidden></div>
+
+      <div id="list-empty" class="empty-state">
+        <p>Nenhum cartão criado ainda.</p>
+        <button type="button" class="btn btn-primary" id="go-create-from-list">Criar primeiro cartão</button>
+      </div>
+
+      <ul class="card-list" id="card-list"></ul>
+    </section>
+  </main>
+
+  <script>
+    (function () {
+      "use strict";
+
+      const STORAGE_KEY_CARDS = "flashcards_deck_v1";
+      const UTM_PARAMS = "utm_source=flashcards&utm_medium=referral";
+
+      let cards = [];
+      let searchResults = [];
+      let selectedPhoto = null;
+      let studyIndex = 0;
+      let isFlipped = false;
+
+      const tabButtons = {
+        create: document.getElementById("tab-create"),
+        study: document.getElementById("tab-study"),
+        list: document.getElementById("tab-list")
+      };
+      const panels = {
+        create: document.getElementById("panel-create"),
+        study: document.getElementById("panel-study"),
+        list: document.getElementById("panel-list")
+      };
+      const studyCountBadge = document.getElementById("study-count-badge");
+      const listCountBadge = document.getElementById("list-count-badge");
+
+      const createForm = document.getElementById("create-form");
+      const wordInput = document.getElementById("word-input");
+      const searchBtn = document.getElementById("search-btn");
+      const searchAlert = document.getElementById("search-alert");
+      const imageResultsEl = document.getElementById("image-results");
+      const selectedCreditEl = document.getElementById("selected-credit");
+      const selectedHintEl = document.getElementById("selected-hint");
+      const saveCardBtn = document.getElementById("save-card-btn");
+      const saveAlert = document.getElementById("save-alert");
+
+      const studyCounterEl = document.getElementById("study-counter");
+      const studyEmptyEl = document.getElementById("study-empty");
+      const studyStageEl = document.getElementById("study-stage");
+      const flashcardBtn = document.getElementById("flashcard-btn");
+      const studyImageEl = document.getElementById("study-image");
+      const studyFrontHintEl = document.getElementById("study-front-hint");
+      const studyBackEl = document.getElementById("study-back");
+      const studyWordEl = document.getElementById("study-word");
+      const studyTranslationEl = document.getElementById("study-translation");
+      const studyCreditEl = document.getElementById("study-credit");
+      const prevCardBtn = document.getElementById("prev-card-btn");
+      const flipCardBtn = document.getElementById("flip-card-btn");
+      const nextCardBtn = document.getElementById("next-card-btn");
+      const goCreateFromStudy = document.getElementById("go-create-from-study");
+
+      const exportAnkiBtn = document.getElementById("export-anki-btn");
+      const sortAzBtn = document.getElementById("sort-az-btn");
+      const exportJsonBtn = document.getElementById("export-json-btn");
+      const importJsonBtn = document.getElementById("import-json-btn");
+      const importJsonInput = document.getElementById("import-json-input");
+      const listAlert = document.getElementById("list-alert");
+      const listEmptyEl = document.getElementById("list-empty");
+      const cardListEl = document.getElementById("card-list");
+      const goCreateFromList = document.getElementById("go-create-from-list");
+
+      function safeStorageGet(key) {
+        try {
+          return window.localStorage.getItem(key);
+        } catch (err) {
+          return null;
+        }
+      }
+
+      function safeStorageSet(key, value) {
+        try {
+          window.localStorage.setItem(key, value);
+          return true;
+        } catch (err) {
+          return false;
+        }
+      }
+
+      function escapeHtml(text) {
+        return String(text)
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;")
+          .replace(/'/g, "&#39;");
+      }
+
+      function stripHtmlTags(raw) {
+        return String(raw || "")
+          .replace(/<[^>]*>/g, " ")
+          .replace(/&nbsp;/gi, " ")
+          .replace(/&amp;/gi, "&")
+          .replace(/&lt;/gi, "<")
+          .replace(/&gt;/gi, ">")
+          .replace(/&quot;/gi, "\"")
+          .replace(/&#39;/gi, "'")
+          .replace(/\s+/g, " ")
+          .trim();
+      }
+
+      function sanitizeAnkiFieldText(text) {
+        return escapeHtml(String(text).replace(/[\t\r\n]+/g, " ").trim());
+      }
+
+      function sanitizeUrl(rawUrl, fallback) {
+        try {
+          const parsed = new URL(rawUrl);
+          if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+            return parsed.toString();
+          }
+        } catch (err) {
+          // ignore
+        }
+        return fallback || "";
+      }
+
+      function buildAttributionUrl(rawUrl, source) {
+        if (source === "wikimedia") {
+          return sanitizeUrl(rawUrl, "https://commons.wikimedia.org/");
+        }
+        const fallback = "https://unsplash.com/?" + UTM_PARAMS;
+        try {
+          const url = new URL(rawUrl || "https://unsplash.com/");
+          if (url.protocol !== "https:" && url.protocol !== "http:") {
+            return fallback;
+          }
+          url.searchParams.set("utm_source", "flashcards");
+          url.searchParams.set("utm_medium", "referral");
+          return url.toString();
+        } catch (err) {
+          return fallback;
+        }
+      }
+
+      function getSourceMeta(source, authorUrl) {
+        if (source === "wikimedia") {
+          return {
+            sourceName: "Wikimedia Commons",
+            sourceUrl: "https://commons.wikimedia.org/",
+            authorUrl: sanitizeUrl(authorUrl, "https://commons.wikimedia.org/")
+          };
+        }
+        return {
+          sourceName: "Unsplash",
+          sourceUrl: "https://unsplash.com/?" + UTM_PARAMS,
+          authorUrl: buildAttributionUrl(authorUrl, "unsplash")
+        };
+      }
+
+      function createAttributionNode(authorName, authorUrl, source) {
+        const meta = getSourceMeta(source, authorUrl);
+        const fragment = document.createDocumentFragment();
+        fragment.appendChild(document.createTextNode("Foto de "));
+
+        const authorLink = document.createElement("a");
+        authorLink.href = meta.authorUrl;
+        authorLink.target = "_blank";
+        authorLink.rel = "noopener noreferrer";
+        authorLink.textContent = authorName || "Fotógrafo";
+        fragment.appendChild(authorLink);
+
+        fragment.appendChild(document.createTextNode(" no "));
+
+        const sourceLink = document.createElement("a");
+        sourceLink.href = meta.sourceUrl;
+        sourceLink.target = "_blank";
+        sourceLink.rel = "noopener noreferrer";
+        sourceLink.textContent = meta.sourceName;
+        fragment.appendChild(sourceLink);
+
+        return fragment;
+      }
+
+      function showAlert(el, message, type) {
+        if (!message) {
+          el.hidden = true;
+          el.textContent = "";
+          el.className = "alert";
+          return;
+        }
+        el.textContent = message;
+        el.className = "alert alert-" + (type || "info");
+        el.hidden = false;
+      }
+
+      function persistCards() {
+        const ok = safeStorageSet(STORAGE_KEY_CARDS, JSON.stringify(cards));
+        if (!ok) {
+          showAlert(
+            saveAlert,
+            "Aviso: o navegador bloqueou o armazenamento local. Seus cartões ficarão salvos apenas nesta aba.",
+            "error"
+          );
+        }
+        return ok;
+      }
+
+      function updateCounts() {
+        const total = String(cards.length);
+        studyCountBadge.textContent = total;
+        listCountBadge.textContent = total;
+      }
+
+      function switchTab(name) {
+        Object.keys(tabButtons).forEach(function (key) {
+          const active = key === name;
+          tabButtons[key].setAttribute("aria-selected", active ? "true" : "false");
+          panels[key].hidden = !active;
+        });
+        if (name === "study") {
+          renderStudy();
+        } else if (name === "list") {
+          renderList();
+        }
+      }
+
+      Object.keys(tabButtons).forEach(function (key) {
+        tabButtons[key].addEventListener("click", function () {
+          switchTab(key);
+        });
+      });
+
+      goCreateFromStudy.addEventListener("click", function () {
+        switchTab("create");
+        wordInput.focus();
+      });
+
+      goCreateFromList.addEventListener("click", function () {
+        switchTab("create");
+        wordInput.focus();
+      });
+
+      async function searchWikimediaDirect(query) {
+        const endpoint =
+          "https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrnamespace=6" +
+          "&gsrsearch=" + encodeURIComponent(query + " filetype:bitmap") +
+          "&gsrlimit=18&prop=imageinfo&iiprop=url|extmetadata|mime&iiurlwidth=500&format=json&origin=*";
+
+        const response = await fetch(endpoint, { method: "GET" });
+        if (!response.ok) {
+          throw new Error("Erro " + response.status);
+        }
+
+        const data = await response.json();
+        const pages = data && data.query && data.query.pages ? Object.values(data.query.pages) : [];
+        pages.sort(function (a, b) {
+          return (a.index || 999) - (b.index || 999);
+        });
+
+        const allowed = { "image/jpeg": true, "image/png": true, "image/webp": true };
+        const list = [];
+        for (let i = 0; i < pages.length; i += 1) {
+          const page = pages[i];
+          const info = page && page.imageinfo && page.imageinfo[0];
+          if (!info || !info.thumburl || !allowed[info.mime]) continue;
+          const rawArtist = info.extmetadata && info.extmetadata.Artist && info.extmetadata.Artist.value;
+          const authorName = stripHtmlTags(rawArtist) || "Autor no Wikimedia Commons";
+          list.push({
+            id: "wm_" + (page.pageid || i),
+            imageUrl: sanitizeUrl(info.thumburl),
+            authorName: authorName,
+            authorUrl: sanitizeUrl(info.descriptionurl, "https://commons.wikimedia.org/"),
+            downloadLocation: "",
+            alt: String(page.title || query).replace(/^File:/i, "").replace(/\.[^.]+$/, ""),
+            source: "wikimedia"
+          });
+          if (list.length >= 9) break;
+        }
+        return list;
+      }
+
+      async function searchImages() {
+        const query = wordInput.value.trim();
+        showAlert(saveAlert, "");
+
+        if (!query) {
+          showAlert(searchAlert, "Digite uma palavra em português para buscar imagens.", "error");
+          wordInput.focus();
+          return;
+        }
+
+        searchBtn.disabled = true;
+        searchBtn.textContent = "Buscando...";
+        showAlert(searchAlert, "Buscando imagens...", "info");
+        imageResultsEl.innerHTML = "";
+        selectedPhoto = null;
+        selectedCreditEl.hidden = true;
+        selectedCreditEl.textContent = "";
+        selectedHintEl.textContent = "Selecione 1 imagem para a frente do cartão.";
+
+        try {
+          let rawResults = [];
+          const hasHttpOrigin = window.location.protocol === "http:" || window.location.protocol === "https:";
+
+          if (hasHttpOrigin) {
+            const response = await fetch("/api/images/search?query=" + encodeURIComponent(query), {
+              method: "GET"
+            });
+            const payload = await response.json();
+            if (!response.ok) {
+              showAlert(
+                searchAlert,
+                (payload && payload.error) || "Não foi possível buscar imagens agora. Tente novamente.",
+                "error"
+              );
+              return;
+            }
+            rawResults = Array.isArray(payload && payload.results) ? payload.results : [];
+          } else {
+            rawResults = await searchWikimediaDirect(query);
+          }
+
+          searchResults = rawResults
+            .slice(0, 9)
+            .map(function (item) {
+              const source = item && item.source === "unsplash" ? "unsplash" : "wikimedia";
+              const imageUrl = sanitizeUrl(item && item.imageUrl);
+              return {
+                id: String((item && item.id) || ""),
+                imageUrl: imageUrl,
+                authorName: item && item.authorName ? String(item.authorName) : "Fotógrafo",
+                authorUrl: buildAttributionUrl(item && item.authorUrl, source),
+                downloadLocation: sanitizeUrl(item && item.downloadLocation),
+                alt: item && item.alt ? String(item.alt) : query,
+                source: source
+              };
+            })
+            .filter(function (photo) {
+              return Boolean(photo.imageUrl);
+            });
+
+          if (searchResults.length === 0) {
+            showAlert(
+              searchAlert,
+              "Nenhuma imagem encontrada para \"" + query + "\". Tente outra palavra.",
+              "info"
+            );
+            return;
+          }
+
+          showAlert(searchAlert, "");
+          renderImageResults();
+        } catch (err) {
+          showAlert(
+            searchAlert,
+            "Falha de conexão ao buscar imagens. Verifique sua internet e tente novamente.",
+            "error"
+          );
+        } finally {
+          searchBtn.disabled = false;
+          searchBtn.textContent = "Buscar imagens";
+        }
+      }
+
+      function renderImageResults() {
+        imageResultsEl.innerHTML = "";
+        searchResults.forEach(function (photo, index) {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "thumb-btn";
+          btn.setAttribute("aria-pressed", selectedPhoto && selectedPhoto.id === photo.id ? "true" : "false");
+          btn.setAttribute(
+            "aria-label",
+            "Selecionar imagem " + (index + 1) + " de " + searchResults.length + ", foto de " + photo.authorName
+          );
+          btn.dataset.index = String(index);
+
+          const img = document.createElement("img");
+          img.src = photo.imageUrl;
+          img.alt = photo.alt || "Miniatura";
+          img.referrerPolicy = "no-referrer";
+          img.loading = "lazy";
+          btn.appendChild(img);
+
+          const badge = document.createElement("span");
+          badge.className = "thumb-badge";
+          badge.textContent = "Selecionada";
+          btn.appendChild(badge);
+
+          btn.addEventListener("click", function () {
+            selectPhoto(index);
+          });
+
+          btn.addEventListener("keydown", function (event) {
+            const cols = window.matchMedia("(max-width: 640px)").matches ? 2 : 3;
+            let nextIndex = null;
+            if (event.key === "ArrowRight") nextIndex = index + 1;
+            else if (event.key === "ArrowLeft") nextIndex = index - 1;
+            else if (event.key === "ArrowDown") nextIndex = index + cols;
+            else if (event.key === "ArrowUp") nextIndex = index - cols;
+
+            if (nextIndex !== null) {
+              event.preventDefault();
+              const buttons = imageResultsEl.querySelectorAll(".thumb-btn");
+              if (nextIndex >= 0 && nextIndex < buttons.length) {
+                buttons[nextIndex].focus();
+              }
+            }
+          });
+
+          imageResultsEl.appendChild(btn);
+        });
+      }
+
+      function selectPhoto(index) {
+        const photo = searchResults[index];
+        if (!photo) return;
+        selectedPhoto = photo;
+
+        const buttons = imageResultsEl.querySelectorAll(".thumb-btn");
+        buttons.forEach(function (btn, idx) {
+          btn.setAttribute("aria-pressed", idx === index ? "true" : "false");
+        });
+
+        selectedCreditEl.innerHTML = "";
+        selectedCreditEl.appendChild(createAttributionNode(photo.authorName, photo.authorUrl, photo.source));
+        selectedCreditEl.hidden = false;
+        selectedHintEl.textContent = "Imagem selecionada. Clique em \"Salvar cartão\".";
+        showAlert(saveAlert, "");
+      }
+
+      searchBtn.addEventListener("click", searchImages);
+
+      wordInput.addEventListener("keydown", function (event) {
+        if (event.key === "Enter") {
+          event.preventDefault();
+          searchImages();
+        }
+      });
+
+      async function notifyDownload(downloadLocation) {
+        if (!downloadLocation) return;
+        const hasHttpOrigin = window.location.protocol === "http:" || window.location.protocol === "https:";
+        if (!hasHttpOrigin) return;
+        try {
+          await fetch("/api/images/download", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ downloadLocation: downloadLocation })
+          });
+        } catch (err) {
+          // Non-blocking
+        }
+      }
+
+      createForm.addEventListener("submit", async function (event) {
+        event.preventDefault();
+
+        const word = wordInput.value.trim();
+
+        if (!word) {
+          showAlert(saveAlert, "Preencha a palavra em inglês antes de salvar.", "error");
+          wordInput.focus();
+          return;
+        }
+
+        if (!selectedPhoto) {
+          showAlert(saveAlert, "Busque e selecione uma imagem para a frente do cartão.", "error");
+          const firstThumb = imageResultsEl.querySelector(".thumb-btn");
+          if (firstThumb) firstThumb.focus();
+          else searchBtn.focus();
+          return;
+        }
+
+        saveCardBtn.disabled = true;
+        const photoToSave = selectedPhoto;
+
+        const newCard = {
+          id: "card_" + Date.now() + "_" + Math.random().toString(36).slice(2, 7),
+          word: word,
+          imageUrl: photoToSave.imageUrl,
+          authorName: photoToSave.authorName,
+          authorUrl: photoToSave.authorUrl,
+          source: photoToSave.source,
+          createdAt: new Date().toISOString()
+        };
+
+        cards.unshift(newCard);
+        studyIndex = 0;
+        isFlipped = false;
+        persistCards();
+        updateCounts();
+
+        notifyDownload(photoToSave.downloadLocation);
+
+        wordInput.value = "";
+        searchResults = [];
+        selectedPhoto = null;
+        imageResultsEl.innerHTML = "";
+        selectedCreditEl.hidden = true;
+        selectedCreditEl.textContent = "";
+        selectedHintEl.textContent = "Busque e selecione 1 imagem para a frente do cartão.";
+        showAlert(searchAlert, "");
+        showAlert(saveAlert, "Cartão \"" + newCard.word + "\" salvo com sucesso!", "success");
+
+        saveCardBtn.disabled = false;
+        wordInput.focus();
+      });
+
+      function renderStudy() {
+        if (cards.length === 0) {
+          studyCounterEl.textContent = "Cartão 0 de 0";
+          studyEmptyEl.hidden = false;
+          studyStageEl.hidden = true;
+          return;
+        }
+
+        if (studyIndex < 0) studyIndex = 0;
+        if (studyIndex >= cards.length) studyIndex = cards.length - 1;
+
+        const card = cards[studyIndex];
+        studyEmptyEl.hidden = true;
+        studyStageEl.hidden = false;
+        studyCounterEl.textContent = "Cartão " + (studyIndex + 1) + " de " + cards.length;
+
+        studyImageEl.src = card.imageUrl;
+        studyWordEl.textContent = card.word;
+        if (card.translation) {
+          studyTranslationEl.textContent = card.translation;
+          studyTranslationEl.hidden = false;
+        } else {
+          studyTranslationEl.textContent = "";
+          studyTranslationEl.hidden = true;
+        }
+
+        studyBackEl.hidden = !isFlipped;
+        studyFrontHintEl.hidden = isFlipped;
+        flipCardBtn.textContent = isFlipped ? "Mostrar só imagem" : "Virar";
+
+        studyCreditEl.innerHTML = "";
+        studyCreditEl.appendChild(createAttributionNode(card.authorName, card.authorUrl, card.source));
+
+        prevCardBtn.disabled = studyIndex === 0;
+        nextCardBtn.disabled = studyIndex === cards.length - 1;
+      }
+
+      function toggleFlip() {
+        if (cards.length === 0) return;
+        isFlipped = !isFlipped;
+        renderStudy();
+      }
+
+      flashcardBtn.addEventListener("click", toggleFlip);
+      flipCardBtn.addEventListener("click", toggleFlip);
+
+      prevCardBtn.addEventListener("click", function () {
+        if (studyIndex > 0) {
+          studyIndex -= 1;
+          isFlipped = false;
+          renderStudy();
+        }
+      });
+
+      nextCardBtn.addEventListener("click", function () {
+        if (studyIndex < cards.length - 1) {
+          studyIndex += 1;
+          isFlipped = false;
+          renderStudy();
+        }
+      });
+
+      function moveCard(fromIndex, toIndex) {
+        if (toIndex < 0 || toIndex >= cards.length) return;
+        const moved = cards.splice(fromIndex, 1)[0];
+        cards.splice(toIndex, 0, moved);
+        studyIndex = 0;
+        isFlipped = false;
+        persistCards();
+        renderList();
+      }
+
+      function renderList() {
+        cardListEl.innerHTML = "";
+
+        if (cards.length === 0) {
+          listEmptyEl.hidden = false;
+          exportAnkiBtn.disabled = true;
+          sortAzBtn.disabled = true;
+          exportJsonBtn.disabled = true;
+          return;
+        }
+
+        listEmptyEl.hidden = true;
+        exportAnkiBtn.disabled = false;
+        sortAzBtn.disabled = cards.length < 2;
+        exportJsonBtn.disabled = false;
+
+        cards.forEach(function (card, index) {
+          const li = document.createElement("li");
+          li.className = "card-item";
+
+          const img = document.createElement("img");
+          img.className = "card-item-thumb";
+          img.src = card.imageUrl;
+          img.alt = card.word;
+          img.loading = "lazy";
+          li.appendChild(img);
+
+          const info = document.createElement("div");
+          info.className = "card-item-info";
+
+          const wordEl = document.createElement("div");
+          wordEl.className = "card-item-word";
+          wordEl.textContent = (index + 1) + ". " + card.word;
+          info.appendChild(wordEl);
+
+          if (card.translation) {
+            const transEl = document.createElement("div");
+            transEl.className = "card-item-translation";
+            transEl.textContent = card.translation;
+            info.appendChild(transEl);
+          }
+
+          const creditEl = document.createElement("div");
+          creditEl.className = "card-item-credit";
+          creditEl.appendChild(createAttributionNode(card.authorName, card.authorUrl, card.source));
+          info.appendChild(creditEl);
+
+          li.appendChild(info);
+
+          const actions = document.createElement("div");
+          actions.className = "card-item-actions";
+
+          const upBtn = document.createElement("button");
+          upBtn.type = "button";
+          upBtn.className = "btn btn-compact";
+          upBtn.textContent = "Subir";
+          upBtn.disabled = index === 0;
+          upBtn.setAttribute("aria-label", "Mover cartão " + card.word + " para cima");
+          upBtn.addEventListener("click", function () {
+            moveCard(index, index - 1);
+          });
+          actions.appendChild(upBtn);
+
+          const downBtn = document.createElement("button");
+          downBtn.type = "button";
+          downBtn.className = "btn btn-compact";
+          downBtn.textContent = "Descer";
+          downBtn.disabled = index === cards.length - 1;
+          downBtn.setAttribute("aria-label", "Mover cartão " + card.word + " para baixo");
+          downBtn.addEventListener("click", function () {
+            moveCard(index, index + 1);
+          });
+          actions.appendChild(downBtn);
+
+          const delBtn = document.createElement("button");
+          delBtn.type = "button";
+          delBtn.className = "btn btn-compact btn-danger";
+          delBtn.textContent = "Excluir";
+          delBtn.setAttribute("aria-label", "Excluir cartão " + card.word);
+          delBtn.addEventListener("click", function () {
+            cards.splice(index, 1);
+            if (studyIndex >= cards.length) {
+              studyIndex = Math.max(0, cards.length - 1);
+            }
+            isFlipped = false;
+            persistCards();
+            updateCounts();
+            renderList();
+            showAlert(listAlert, "Cartão excluído.", "info");
+          });
+          actions.appendChild(delBtn);
+
+          li.appendChild(actions);
+          cardListEl.appendChild(li);
+        });
+      }
+
+      sortAzBtn.addEventListener("click", function () {
+        if (cards.length < 2) return;
+        cards.sort(function (a, b) {
+          return a.word.localeCompare(b.word, "en", { sensitivity: "base" });
+        });
+        studyIndex = 0;
+        isFlipped = false;
+        persistCards();
+        renderList();
+        showAlert(listAlert, "Cartões organizados em ordem alfabética (A–Z).", "success");
+      });
+
+      function downloadFile(filename, content, mimeType) {
+        const blob = new Blob([content], { type: mimeType });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = filename;
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        setTimeout(function () {
+          URL.revokeObjectURL(url);
+        }, 1000);
+      }
+
+      exportAnkiBtn.addEventListener("click", function () {
+        if (cards.length === 0) {
+          showAlert(listAlert, "Não há cartões para exportar.", "error");
+          return;
+        }
+
+        const lines = ["#separator:tab", "#html:true"];
+
+        cards.forEach(function (card) {
+          const source = card.source === "wikimedia" ? "wikimedia" : "unsplash";
+          const meta = getSourceMeta(source, card.authorUrl);
+          const safeImgUrl = escapeHtml(sanitizeUrl(card.imageUrl));
+          const safeWord = sanitizeAnkiFieldText(card.word);
+          const safeTranslation = sanitizeAnkiFieldText(card.translation);
+          const safeAuthor = sanitizeAnkiFieldText(card.authorName || "Fotógrafo");
+          const safeAuthorUrl = escapeHtml(meta.authorUrl);
+          const safeSourceUrl = escapeHtml(meta.sourceUrl);
+          const safeSourceName = escapeHtml(meta.sourceName);
+
+          const front = '<img src="' + safeImgUrl + '">';
+          const creditHtml =
+            'Foto de <a href="' +
+            safeAuthorUrl +
+            '">' +
+            safeAuthor +
+            '</a> no <a href="' +
+            safeSourceUrl +
+            '">' +
+            safeSourceName +
+            "</a>";
+          const backParts = [safeWord];
+          if (safeTranslation) backParts.push(safeTranslation);
+          backParts.push(creditHtml);
+          const back = backParts.join("<br>");
+
+          lines.push(front + "\t" + back);
+        });
+
+        const dateTag = new Date().toISOString().slice(0, 10);
+        downloadFile("flashcards-anki-" + dateTag + ".txt", lines.join("\n"), "text/plain;charset=utf-8");
+        showAlert(listAlert, "Arquivo do Anki exportado com " + cards.length + " cartão(ões).", "success");
+      });
+
+      exportJsonBtn.addEventListener("click", function () {
+        if (cards.length === 0) {
+          showAlert(listAlert, "Não há cartões para fazer backup.", "error");
+          return;
+        }
+        const payload = {
+          app: "flashcards-ingles-anki",
+          exportedAt: new Date().toISOString(),
+          cards: cards
+        };
+        const dateTag = new Date().toISOString().slice(0, 10);
+        downloadFile(
+          "flashcards-backup-" + dateTag + ".json",
+          JSON.stringify(payload, null, 2),
+          "application/json;charset=utf-8"
+        );
+        showAlert(listAlert, "Backup JSON baixado com sucesso.", "success");
+      });
+
+      importJsonBtn.addEventListener("click", function () {
+        importJsonInput.value = "";
+        importJsonInput.click();
+      });
+
+      importJsonInput.addEventListener("change", function () {
+        const file = importJsonInput.files && importJsonInput.files[0];
+        if (!file) return;
+
+        const reader = new FileReader();
+        reader.onload = function () {
+          try {
+            const parsed = JSON.parse(String(reader.result || ""));
+            const rawList = Array.isArray(parsed) ? parsed : (parsed && Array.isArray(parsed.cards) ? parsed.cards : null);
+            if (!rawList) {
+              showAlert(listAlert, "Arquivo JSON inválido: lista de cartões não encontrada.", "error");
+              return;
+            }
+
+            const validCards = rawList
+              .filter(function (item) {
+                return item && typeof item.word === "string" && typeof item.imageUrl === "string";
+              })
+              .map(function (item) {
+                const source = item.source === "wikimedia" ? "wikimedia" : "unsplash";
+                return {
+                  id: String(item.id || ("card_" + Date.now() + "_" + Math.random().toString(36).slice(2, 7))),
+                  word: item.word.trim(),
+                  translation: typeof item.translation === "string" ? item.translation.trim() : "",
+                  imageUrl: sanitizeUrl(item.imageUrl),
+                  authorName: item.authorName ? String(item.authorName).trim() : "Fotógrafo",
+                  authorUrl: buildAttributionUrl(item.authorUrl, source),
+                  source: source,
+                  createdAt: item.createdAt ? String(item.createdAt) : new Date().toISOString()
+                };
+              })
+              .filter(function (item) {
+                return Boolean(item.word && item.imageUrl);
+              });
+
+            if (validCards.length === 0) {
+              showAlert(listAlert, "Nenhum cartão válido encontrado no arquivo JSON.", "error");
+              return;
+            }
+
+            cards = validCards;
+            studyIndex = 0;
+            isFlipped = false;
+            persistCards();
+            updateCounts();
+            renderList();
+            showAlert(listAlert, validCards.length + " cartão(ões) restaurado(s) do backup JSON.", "success");
+          } catch (err) {
+            showAlert(listAlert, "Não foi possível ler o arquivo JSON. Verifique se o formato está correto.", "error");
+          }
+        };
+        reader.readAsText(file);
+      });
+
+      function init() {
+        const rawCards = safeStorageGet(STORAGE_KEY_CARDS);
+        if (rawCards) {
+          try {
+            const parsed = JSON.parse(rawCards);
+            if (Array.isArray(parsed)) {
+              cards = parsed.filter(function (item) {
+                return item && item.word && sanitizeUrl(item.imageUrl);
+              });
+            }
+          } catch (err) {
+            cards = [];
+          }
+        }
+
+        updateCounts();
+        renderList();
+        renderStudy();
+      }
+
+      init();
+    })();
+  </script>
+</body>
+</html>
