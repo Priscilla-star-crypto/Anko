@@ -1,0 +1,5 @@
+{
+  "/manifest.webmanifest/route": "app/manifest.webmanifest/route.js",
+  "/page": "app/page.js",
+  "/login/page": "app/login/page.js"
+}

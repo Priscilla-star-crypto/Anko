@@ -669,7 +669,7 @@
           aria-label="Cartão de estudo. Clique ou pressione Enter para virar."
         >
           <div class="flashcard-img-wrap">
-            <img id="study-image" src="" alt="Imagem do flashcard" />
+            <img id="study-image" src="" alt="Imagem do flashcard" referrerpolicy="no-referrer" />
           </div>
           <div class="flashcard-back" id="study-back" hidden>
             <p class="flashcard-word" id="study-word"></p>
@@ -816,9 +816,17 @@
       }
 
       function sanitizeUrl(rawUrl, fallback) {
+        if (!rawUrl || typeof rawUrl !== "string") return fallback || "";
+        const trimmed = rawUrl.trim();
+        if (!trimmed || trimmed.length > 2048) return fallback || "";
         try {
-          const parsed = new URL(rawUrl);
-          if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+          const parsed = new URL(trimmed);
+          if (
+            parsed.protocol === "https:" &&
+            !parsed.username &&
+            !parsed.password &&
+            !parsed.port
+          ) {
             return parsed.toString();
           }
         } catch (err) {
@@ -832,9 +840,15 @@
           return sanitizeUrl(rawUrl, "https://commons.wikimedia.org/");
         }
         const fallback = "https://unsplash.com/?" + UTM_PARAMS;
+        if (typeof rawUrl === "string" && rawUrl.length > 2048) return fallback;
         try {
           const url = new URL(rawUrl || "https://unsplash.com/");
-          if (url.protocol !== "https:" && url.protocol !== "http:") {
+          if (
+            url.protocol !== "https:" ||
+            url.username ||
+            url.password ||
+            url.port
+          ) {
             return fallback;
           }
           url.searchParams.set("utm_source", "flashcards");
@@ -1306,6 +1320,7 @@
           img.className = "card-item-thumb";
           img.src = card.imageUrl;
           img.alt = card.word;
+          img.referrerPolicy = "no-referrer";
           img.loading = "lazy";
           li.appendChild(img);
 
@@ -1474,7 +1489,13 @@
 
       importJsonInput.addEventListener("change", function () {
         const file = importJsonInput.files && importJsonInput.files[0];
+        importJsonInput.value = "";
         if (!file) return;
+
+        if (file.size > 5 * 1024 * 1024) {
+          showAlert(listAlert, "Arquivo JSON muito grande. O limite máximo permitido é 5 MB.", "error");
+          return;
+        }
 
         const reader = new FileReader();
         reader.onload = function () {
@@ -1487,20 +1508,31 @@
             }
 
             const validCards = rawList
+              .slice(0, 5000)
               .filter(function (item) {
-                return item && typeof item.word === "string" && typeof item.imageUrl === "string";
+                return (
+                  item &&
+                  typeof item === "object" &&
+                  !Array.isArray(item) &&
+                  !Object.prototype.hasOwnProperty.call(item, "__proto__") &&
+                  !Object.prototype.hasOwnProperty.call(item, "constructor") &&
+                  !Object.prototype.hasOwnProperty.call(item, "prototype") &&
+                  typeof item.word === "string" &&
+                  typeof item.imageUrl === "string"
+                );
               })
               .map(function (item) {
                 const source = item.source === "wikimedia" ? "wikimedia" : "unsplash";
+                const rawId = typeof item.id === "string" ? item.id.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 64) : "";
                 return {
-                  id: String(item.id || ("card_" + Date.now() + "_" + Math.random().toString(36).slice(2, 7))),
-                  word: item.word.trim(),
-                  translation: typeof item.translation === "string" ? item.translation.trim() : "",
+                  id: rawId || ("card_" + Date.now() + "_" + Math.random().toString(36).slice(2, 7)),
+                  word: item.word.trim().slice(0, 200),
+                  translation: typeof item.translation === "string" ? item.translation.trim().slice(0, 200) : "",
                   imageUrl: sanitizeUrl(item.imageUrl),
-                  authorName: item.authorName ? String(item.authorName).trim() : "Fotógrafo",
+                  authorName: item.authorName ? String(item.authorName).trim().slice(0, 120) : "Fotógrafo",
                   authorUrl: buildAttributionUrl(item.authorUrl, source),
                   source: source,
-                  createdAt: item.createdAt ? String(item.createdAt) : new Date().toISOString()
+                  createdAt: typeof item.createdAt === "string" && item.createdAt.length <= 64 ? item.createdAt : new Date().toISOString()
                 };
               })
               .filter(function (item) {

@@ -18,9 +18,10 @@ const serwist = new Serwist({
   runtimeCaching: [
     {
       matcher: ({ request, url }) =>
-        request.destination === "image" ||
-        url.hostname === "images.unsplash.com" ||
-        url.hostname === "upload.wikimedia.org",
+        (url.protocol === "https:" || url.origin === self.location.origin) &&
+        (request.destination === "image" ||
+          url.hostname === "images.unsplash.com" ||
+          url.hostname === "upload.wikimedia.org"),
       handler: new CacheFirst({
         cacheName: "flashcards-images-v1",
         plugins: [

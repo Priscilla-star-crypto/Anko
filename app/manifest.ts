@@ -3,15 +3,15 @@ import type { MetadataRoute } from "next";
 export default function manifest(): MetadataRoute.Manifest {
   return {
     id: "/",
-    name: "Flashcards de Inglês (Estilo Anki)",
-    short_name: "Flashcards",
+    name: "Anco",
+    short_name: "Anco",
     description:
-      "Crie flashcards com imagens ou texto, estude por níveis offline e exporte para o Anki.",
+      "Para quem estuda inglês sozinho, desistiu do Anki por ser complicado e quer algo rápido no celular.",
     start_url: "/",
     scope: "/",
     display: "standalone",
-    background_color: "#f8fafc",
-    theme_color: "#2563eb",
+    background_color: "#F4F0FF",
+    theme_color: "#FF4F81",
     icons: [
       {
         src: "/pwa-192x192.png",

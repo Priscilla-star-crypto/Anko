@@ -1,6 +1,9 @@
 "use client";
 
-import React, { useRef, useState, useSyncExternalStore } from "react";
+import React, { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import Image from "next/image";
+import Link from "next/link";
+import { onAuthStateChanged } from "firebase/auth";
 import {
   ArrowDown,
   ArrowUp,
@@ -15,6 +18,7 @@ import {
   ChevronLeft,
   ChevronRight,
   ChevronUp,
+  Cloud,
   Compass,
   Crown,
   Download,
@@ -29,6 +33,8 @@ import {
   Layers,
   Loader2,
   Lock,
+  LogIn,
+  LogOut,
   Move,
   Palette,
   Pencil,
@@ -55,6 +61,9 @@ import {
 import { useOnlineStatus } from "@/hooks/useOnlineStatus";
 import { PWAInstallButton } from "@/components/PWAInstallButton";
 import { OfflineIndicator } from "@/components/OfflineIndicator";
+import { ThemeToggle } from "@/components/ThemeToggle";
+import { auth, authFetch, logOut } from "@/lib/firebase";
+import siteIcon from "@/public/pwa-192x192.png";
 
 type ImageSource = "unsplash" | "wikimedia";
 type CardType = "image" | "text";
@@ -165,32 +174,47 @@ function safeStorageSet(key: string, value: string): boolean {
   }
 }
 
-function escapeHtml(text: string): string {
-  return String(text)
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
-}
-
-function sanitizeAnkiFieldText(text: string): string {
-  return escapeHtml(String(text).replace(/[\t\r\n]+/g, " ").trim());
-}
-
-function formatAnkiMultilineText(text: string): string {
-  return escapeHtml(String(text).replace(/\t+/g, " ").trim()).replace(/\r?\n/g, "<br>");
-}
-
 function isTextCard(card: Flashcard): boolean {
   return card.cardType === "text" || (!card.imageUrl && Boolean(card.frontText));
 }
 
+const MAX_IMAGE_UPLOAD_BYTES = 10 * 1024 * 1024;
+const MAX_IMPORT_JSON_BYTES = 5 * 1024 * 1024;
+const MAX_IMPORT_CARDS = 5000;
+const MAX_IMPORT_DECKS = 100;
+const ALLOWED_RASTER_IMAGE_MIMES = new Set([
+  "image/jpeg",
+  "image/png",
+  "image/webp",
+  "image/gif",
+]);
+
+function hasForbiddenProtoKeys(obj: Record<string, unknown>): boolean {
+  return (
+    Object.prototype.hasOwnProperty.call(obj, "__proto__") ||
+    Object.prototype.hasOwnProperty.call(obj, "constructor") ||
+    Object.prototype.hasOwnProperty.call(obj, "prototype")
+  );
+}
+
+function sanitizeSafeId(rawId: unknown, fallback: () => string): string {
+  if (typeof rawId !== "string") return fallback();
+  const cleaned = rawId.trim().replace(/[^A-Za-z0-9_-]/g, "").slice(0, 64);
+  return cleaned || fallback();
+}
+
 function sanitizeUrl(rawUrl: string | undefined, fallback = ""): string {
-  if (!rawUrl) return fallback;
+  if (!rawUrl || typeof rawUrl !== "string") return fallback;
+  const trimmed = rawUrl.trim();
+  if (!trimmed || trimmed.length > 2048) return fallback;
   try {
-    const parsed = new URL(rawUrl);
-    if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+    const parsed = new URL(trimmed);
+    if (
+      parsed.protocol === "https:" &&
+      !parsed.username &&
+      !parsed.password &&
+      !parsed.port
+    ) {
       return parsed.toString();
     }
   } catch {
@@ -204,9 +228,15 @@ function buildAttributionUrl(rawUrl: string | undefined, source: ImageSource): s
     return sanitizeUrl(rawUrl, "https://commons.wikimedia.org/");
   }
   const fallback = `https://unsplash.com/?${UTM_PARAMS}`;
+  if (typeof rawUrl === "string" && rawUrl.length > 2048) return fallback;
   try {
     const url = new URL(rawUrl || "https://unsplash.com/");
-    if (url.protocol !== "https:" && url.protocol !== "http:") {
+    if (
+      url.protocol !== "https:" ||
+      url.username ||
+      url.password ||
+      url.port
+    ) {
       return fallback;
     }
     url.searchParams.set("utm_source", "flashcards");
@@ -249,7 +279,7 @@ function Attribution({
         href={meta.authorUrl}
         target="_blank"
         rel="noopener noreferrer"
-        className="underline underline-offset-2 text-blue-600 dark:text-blue-400 hover:opacity-80"
+        className="font-semibold text-[var(--theme-ink)] underline decoration-[var(--theme-ink)]/55 underline-offset-2 hover:text-[#FF4F81]"
       >
         {authorName || "Fotógrafo"}
       </a>{" "}
@@ -258,7 +288,7 @@ function Attribution({
         href={meta.sourceUrl}
         target="_blank"
         rel="noopener noreferrer"
-        className="underline underline-offset-2 text-blue-600 dark:text-blue-400 hover:opacity-80"
+        className="font-semibold text-[var(--theme-ink)] underline decoration-[var(--theme-ink)]/55 underline-offset-2 hover:text-[#FF4F81]"
       >
         {meta.sourceName}
       </a>
@@ -335,12 +365,26 @@ function subscribeDeck(callback: () => void) {
 }
 
 function isValidCard(item: unknown): item is Flashcard {
-  if (!item || typeof item !== "object") return false;
+  if (!item || typeof item !== "object" || Array.isArray(item)) return false;
   const obj = item as Record<string, unknown>;
+  if (hasForbiddenProtoKeys(obj)) return false;
   if (obj.cardType === "text" || (!obj.imageUrl && typeof obj.frontText === "string")) {
-    return typeof obj.frontText === "string" && obj.frontText.trim().length > 0 && typeof obj.backText === "string" && obj.backText.trim().length > 0;
+    return (
+      typeof obj.frontText === "string" &&
+      obj.frontText.trim().length > 0 &&
+      obj.frontText.length <= 2000 &&
+      typeof obj.backText === "string" &&
+      obj.backText.trim().length > 0 &&
+      obj.backText.length <= 2000
+    );
   }
-  return typeof obj.word === "string" && obj.word.trim().length > 0 && typeof obj.imageUrl === "string" && Boolean(sanitizeUrl(obj.imageUrl));
+  return (
+    typeof obj.word === "string" &&
+    obj.word.trim().length > 0 &&
+    obj.word.length <= 300 &&
+    typeof obj.imageUrl === "string" &&
+    Boolean(sanitizeUrl(obj.imageUrl))
+  );
 }
 
 function getDeckSnapshot(): Flashcard[] {
@@ -410,9 +454,11 @@ function parseDecksData(raw: unknown): DeckFile[] {
   const seen = new Set<string>();
   const custom: DeckFile[] = [];
   for (const item of raw) {
-    if (!item || typeof item !== "object") continue;
+    if (custom.length >= MAX_IMPORT_DECKS) break;
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
     const obj = item as Record<string, unknown>;
-    const id = typeof obj.id === "string" ? obj.id.trim() : "";
+    if (hasForbiddenProtoKeys(obj)) continue;
+    const id = typeof obj.id === "string" ? obj.id.trim().replace(/[^A-Za-z0-9_-]/g, "").slice(0, 64) : "";
     const name = typeof obj.name === "string" ? obj.name.trim().slice(0, 40) : "";
     if (!id || !name || seen.has(id)) continue;
     seen.add(id);
@@ -420,7 +466,10 @@ function parseDecksData(raw: unknown): DeckFile[] {
     custom.push({
       id,
       name,
-      createdAt: typeof obj.createdAt === "string" ? obj.createdAt : new Date().toISOString(),
+      createdAt:
+        typeof obj.createdAt === "string" && obj.createdAt.length <= 64
+          ? obj.createdAt
+          : new Date().toISOString(),
     });
   }
   return [DEFAULT_DECK, ...custom];
@@ -458,21 +507,24 @@ function writeDecksToStore(nextDecks: DeckFile[]): boolean {
 }
 
 function sanitizeProfileImageSrc(rawUrl: string | undefined): string {
-  if (!rawUrl) return "";
+  if (!rawUrl || typeof rawUrl !== "string") return "";
   const trimmed = rawUrl.trim();
-  if (/^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(trimmed)) {
+  if (
+    trimmed.length <= 2 * 1024 * 1024 &&
+    /^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(trimmed)
+  ) {
     return trimmed;
   }
   return sanitizeUrl(trimmed);
 }
 
 const BANNER_PRESETS: Array<{ id: BannerPresetId; label: string; className: string }> = [
-  { id: "ocean", label: "Oceano", className: "bg-gradient-to-r from-sky-600 via-blue-600 to-indigo-700" },
-  { id: "emerald", label: "Floresta", className: "bg-gradient-to-r from-emerald-600 via-teal-600 to-cyan-700" },
-  { id: "sunset", label: "Entardecer", className: "bg-gradient-to-r from-amber-500 via-orange-500 to-rose-600" },
-  { id: "slate", label: "Grafite", className: "bg-gradient-to-r from-slate-700 via-slate-800 to-slate-900" },
-  { id: "violet", label: "Violeta", className: "bg-gradient-to-r from-indigo-600 via-violet-600 to-fuchsia-600" },
-  { id: "terracotta", label: "Terracota", className: "bg-gradient-to-r from-stone-700 via-amber-800 to-orange-800" },
+  { id: "ocean", label: "Noturno", className: "bg-gradient-to-r from-[#1B1340] via-[#3A2875] to-[#FF4F81]" },
+  { id: "emerald", label: "Menta", className: "bg-gradient-to-r from-[#1B1340] via-[#1C7C5C] to-[#2FD58F]" },
+  { id: "sunset", label: "Coral Sol", className: "bg-gradient-to-r from-[#1B1340] via-[#FF4F81] to-[#FFD23F]" },
+  { id: "slate", label: "Tinta", className: "bg-gradient-to-r from-[#1B1340] via-[#2D225C] to-[#4A3D82]" },
+  { id: "violet", label: "Lilás", className: "bg-gradient-to-r from-[#3B267A] via-[#6B48B8] to-[#FF4F81]" },
+  { id: "terracotta", label: "Solar", className: "bg-gradient-to-r from-[#1B1340] via-[#9E3B66] to-[#FFD23F]" },
 ];
 
 function getBannerPresetClass(presetId: BannerPresetId): string {
@@ -637,8 +689,12 @@ function readAndResizeImageFile(
   quality = 0.84
 ): Promise<string> {
   return new Promise((resolve, reject) => {
-    if (!file.type.startsWith("image/")) {
-      reject(new Error("Selecione um arquivo de imagem válido."));
+    if (file.size > MAX_IMAGE_UPLOAD_BYTES) {
+      reject(new Error("A imagem é muito grande. Escolha um arquivo de até 10 MB."));
+      return;
+    }
+    if (!ALLOWED_RASTER_IMAGE_MIMES.has(file.type.toLowerCase())) {
+      reject(new Error("Selecione uma imagem JPG, PNG, WebP ou GIF válida."));
       return;
     }
     const reader = new FileReader();
@@ -801,22 +857,22 @@ function getLevelBadgeMeta(level: SrsLevel): { label: string; className: string 
     case "dificil":
       return {
         label: "Difícil",
-        className: "bg-red-100 text-red-700 dark:bg-red-950/70 dark:text-red-300",
+        className: "border border-[var(--theme-border)] bg-[#FF4F81]/25 text-[var(--theme-ink)]",
       };
     case "bom":
       return {
         label: "Bom",
-        className: "bg-blue-100 text-blue-700 dark:bg-blue-950/70 dark:text-blue-300",
+        className: "border border-[var(--theme-border)] bg-[#FFD23F]/55 dark:bg-[#FFD23F]/25 text-[var(--theme-ink)]",
       };
     case "otimo":
       return {
         label: "Ótimo",
-        className: "bg-emerald-100 text-emerald-700 dark:bg-emerald-950/70 dark:text-emerald-300",
+        className: "border border-[var(--theme-border)] bg-[#2FD58F]/40 dark:bg-[#2FD58F]/25 text-[var(--theme-ink)]",
       };
     default:
       return {
         label: "Novo",
-        className: "bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-300",
+        className: "border border-[var(--theme-border)]/60 bg-[var(--theme-surface-alt)] text-[var(--theme-ink)]",
       };
   }
 }
@@ -913,6 +969,134 @@ export default function FlashcardsApp() {
     boxSize: number;
   } | null>(null);
 
+  const [authUid, setAuthUid] = useState<string | null>(null);
+  const [authEmail, setAuthEmail] = useState<string>("");
+  const [cloudSyncState, setCloudSyncState] = useState<"idle" | "syncing" | "synced" | "error">("idle");
+  const syncTimerRef = useRef<number | null>(null);
+  const hydratedUidRef = useRef<string | null>(null);
+
+  const pushWorkspaceToCloud = useCallback(async () => {
+    if (!auth.currentUser) return;
+    if (typeof navigator !== "undefined" && !navigator.onLine) return;
+
+    setCloudSyncState("syncing");
+    try {
+      const response = await authFetch("/api/workspace", {
+        method: "PUT",
+        body: JSON.stringify({
+          profile: getProfileSnapshot(),
+          decks: getDecksSnapshot(),
+          cards: getDeckSnapshot(),
+        }),
+      });
+      setCloudSyncState(response.ok ? "synced" : "error");
+    } catch {
+      setCloudSyncState("error");
+    }
+  }, []);
+
+  const scheduleCloudSync = useCallback(() => {
+    if (!auth.currentUser) return;
+    if (syncTimerRef.current !== null) {
+      window.clearTimeout(syncTimerRef.current);
+    }
+    syncTimerRef.current = window.setTimeout(() => {
+      syncTimerRef.current = null;
+      void pushWorkspaceToCloud();
+    }, 1000);
+  }, [pushWorkspaceToCloud]);
+
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, (user) => {
+      if (!user) {
+        setAuthUid(null);
+        setAuthEmail("");
+        hydratedUidRef.current = null;
+        setCloudSyncState("idle");
+        if (syncTimerRef.current !== null) {
+          window.clearTimeout(syncTimerRef.current);
+          syncTimerRef.current = null;
+        }
+        return;
+      }
+      setAuthUid(user.uid);
+      setAuthEmail(user.email || "");
+    });
+    return () => {
+      unsubscribe();
+      if (syncTimerRef.current !== null) {
+        window.clearTimeout(syncTimerRef.current);
+        syncTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!authUid || !isOnline || hydratedUidRef.current === authUid) {
+      return;
+    }
+
+    let cancelled = false;
+
+    const hydrateFromCloud = async () => {
+      setCloudSyncState("syncing");
+      try {
+        const response = await authFetch("/api/workspace", { method: "GET" });
+        if (!response.ok) {
+          if (!cancelled) setCloudSyncState("error");
+          return;
+        }
+        const data = (await response.json()) as {
+          profile?: unknown;
+          decks?: unknown;
+          cards?: unknown;
+        };
+        if (cancelled) return;
+
+        const remoteDecks = Array.isArray(data.decks) ? parseDecksData(data.decks) : DEFAULT_DECKS_LIST;
+        const remoteCards = Array.isArray(data.cards) ? data.cards.filter(isValidCard) : [];
+        const remoteProfile = data.profile ? parseProfileData(data.profile) : DEFAULT_PROFILE;
+
+        const localCards = getDeckSnapshot();
+        const localDecks = getDecksSnapshot();
+        const localProfile = getProfileSnapshot();
+
+        const cloudHasData =
+          remoteCards.length > 0 || remoteDecks.length > 1 || remoteProfile.xp > 0;
+        const localHasData =
+          localCards.length > 0 || localDecks.length > 1 || localProfile.xp > 0;
+
+        if (!cloudHasData && localHasData) {
+          hydratedUidRef.current = authUid;
+          await pushWorkspaceToCloud();
+          return;
+        }
+
+        if (cloudHasData) {
+          writeDecksToStore(remoteDecks);
+          writeDeckToStore(remoteCards);
+          writeProfileToStore(remoteProfile);
+          const now = Date.now();
+          setReferenceNowMs(now);
+          setStudyQueue(buildStudyQueue(remoteCards, now, "due"));
+          setStudyIndex(0);
+          setIsFlipped(false);
+        }
+
+        hydratedUidRef.current = authUid;
+        setCloudSyncState("synced");
+      } catch {
+        if (!cancelled) setCloudSyncState("error");
+      }
+    };
+
+    void hydrateFromCloud();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [authUid, isOnline, pushWorkspaceToCloud]);
+
   const saveDeck = (nextCards: Flashcard[]) => {
     const ok = writeDeckToStore(nextCards);
     if (!ok) {
@@ -921,6 +1105,12 @@ export default function FlashcardsApp() {
         type: "error",
       });
     }
+    scheduleCloudSync();
+  };
+
+  const saveDecks = (nextDecks: DeckFile[]) => {
+    writeDecksToStore(nextDecks);
+    scheduleCloudSync();
   };
 
   const saveProfile = (nextProfile: StudyProfile): boolean => {
@@ -931,6 +1121,7 @@ export default function FlashcardsApp() {
         type: "error",
       });
     }
+    scheduleCloudSync();
     return ok;
   };
 
@@ -1274,7 +1465,7 @@ export default function FlashcardsApp() {
       name: clean,
       createdAt: new Date().toISOString(),
     };
-    writeDecksToStore([...decks, newDeck]);
+    saveDecks([...decks, newDeck]);
 
     if (target === "create") {
       setCreateDeckId(newDeck.id);
@@ -1313,7 +1504,7 @@ export default function FlashcardsApp() {
     const nextDecks = decks.map((d) =>
       d.id === safeListDeckFilter ? { ...d, name: clean } : d
     );
-    writeDecksToStore(nextDecks);
+    saveDecks(nextDecks);
     setIsRenamingListDeck(false);
     setRenameListDeckName("");
     setListAlert({ message: `Arquivo renomeado para "${clean}".`, type: "success" });
@@ -1328,7 +1519,7 @@ export default function FlashcardsApp() {
         : c
     );
     saveDeck(movedCards);
-    writeDecksToStore(decks.filter((d) => d.id !== safeListDeckFilter));
+    saveDecks(decks.filter((d) => d.id !== safeListDeckFilter));
     setListDeckFilter("all");
     setIsRenamingListDeck(false);
     setListAlert({
@@ -1441,91 +1632,6 @@ export default function FlashcardsApp() {
     });
   };
 
-  const buildAnkiTxtContent = (targetCards: Flashcard[]): string => {
-    const lines = ["#separator:tab", "#html:true"];
-    for (const card of targetCards) {
-      if (isTextCard(card)) {
-        const front = formatAnkiMultilineText(card.frontText || card.word);
-        const back = formatAnkiMultilineText(card.backText || card.translation || "");
-        lines.push(`${front}\t${back}`);
-        continue;
-      }
-
-      const source: ImageSource = card.source === "wikimedia" ? "wikimedia" : "unsplash";
-      const meta = getSourceMeta(source, card.authorUrl);
-      const safeImgUrl = escapeHtml(sanitizeUrl(card.imageUrl));
-      const safeWord = sanitizeAnkiFieldText(card.word);
-      const safeTranslation = card.translation ? sanitizeAnkiFieldText(card.translation) : "";
-      const safeAuthor = sanitizeAnkiFieldText(card.authorName || "Fotógrafo");
-      const safeAuthorUrl = escapeHtml(meta.authorUrl);
-      const safeSourceUrl = escapeHtml(meta.sourceUrl);
-      const safeSourceName = escapeHtml(meta.sourceName);
-
-      const front = `<img src="${safeImgUrl}">`;
-      const creditHtml = `Foto de <a href="${safeAuthorUrl}">${safeAuthor}</a> no <a href="${safeSourceUrl}">${safeSourceName}</a>`;
-      const backParts = [safeWord];
-      if (safeTranslation) backParts.push(safeTranslation);
-      backParts.push(creditHtml);
-
-      lines.push(`${front}\t${backParts.join("<br>")}`);
-    }
-    return lines.join("\n");
-  };
-
-  const handleExportAnki = () => {
-    if (visibleListCards.length === 0) {
-      setListAlert({ message: "Não há cartões neste arquivo para exportar.", type: "error" });
-      return;
-    }
-
-    const dateTag = new Date().toISOString().slice(0, 10);
-    const activeDeckName =
-      safeListDeckFilter === "all" ? "" : deckNameById.get(safeListDeckFilter) || "arquivo";
-    const fileName =
-      safeListDeckFilter === "all"
-        ? `flashcards-anki-${dateTag}.txt`
-        : `flashcards-anki-${slugifyFileName(activeDeckName)}-${dateTag}.txt`;
-
-    downloadFile(fileName, buildAnkiTxtContent(visibleListCards), "text/plain;charset=utf-8");
-    setListAlert({
-      message:
-        safeListDeckFilter === "all"
-          ? `Arquivo do Anki exportado com ${visibleListCards.length} cartão(ões).`
-          : `Arquivo "${activeDeckName}" exportado para o Anki com ${visibleListCards.length} cartão(ões).`,
-      type: "success",
-    });
-  };
-
-  const handleExportSeparatedFiles = () => {
-    const nonEmptyDecks = decks
-      .map((deck) => ({
-        deck,
-        deckCards: cards.filter((c) => getCardDeckId(c, validDeckIdSet) === deck.id),
-      }))
-      .filter((entry) => entry.deckCards.length > 0);
-
-    if (nonEmptyDecks.length === 0) {
-      setListAlert({ message: "Não há cartões para exportar.", type: "error" });
-      return;
-    }
-
-    const dateTag = new Date().toISOString().slice(0, 10);
-    nonEmptyDecks.forEach((entry, idx) => {
-      window.setTimeout(() => {
-        downloadFile(
-          `flashcards-anki-${slugifyFileName(entry.deck.name)}-${dateTag}.txt`,
-          buildAnkiTxtContent(entry.deckCards),
-          "text/plain;charset=utf-8"
-        );
-      }, idx * 250);
-    });
-
-    setListAlert({
-      message: `${nonEmptyDecks.length} arquivo(s) separado(s) exportado(s) para o Anki.`,
-      type: "success",
-    });
-  };
-
   const handleExportJson = () => {
     if (cards.length === 0) {
       setListAlert({ message: "Não há cartões para fazer backup.", type: "error" });
@@ -1549,12 +1655,33 @@ export default function FlashcardsApp() {
 
   const handleImportJson = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = "";
     if (!file) return;
+
+    if (file.size > MAX_IMPORT_JSON_BYTES) {
+      setListAlert({
+        message: "Arquivo JSON muito grande. O limite máximo permitido é 5 MB.",
+        type: "error",
+      });
+      return;
+    }
 
     const reader = new FileReader();
     reader.onload = () => {
       try {
         const parsed = JSON.parse(String(reader.result || ""));
+        if (
+          parsed &&
+          typeof parsed === "object" &&
+          !Array.isArray(parsed) &&
+          hasForbiddenProtoKeys(parsed as Record<string, unknown>)
+        ) {
+          setListAlert({
+            message: "Arquivo JSON rejeitado por conter estrutura inválida.",
+            type: "error",
+          });
+          return;
+        }
         const rawList: unknown[] | null = Array.isArray(parsed)
           ? parsed
           : parsed && Array.isArray(parsed.cards)
@@ -1571,57 +1698,71 @@ export default function FlashcardsApp() {
 
         const importedDecks =
           parsed && typeof parsed === "object" && "decks" in parsed && Array.isArray(parsed.decks)
-            ? parseDecksData(parsed.decks)
+            ? parseDecksData(parsed.decks.slice(0, MAX_IMPORT_DECKS))
             : decks;
         const importedDeckSet = new Set(importedDecks.map((d) => d.id));
 
         const validCards: Flashcard[] = rawList
+          .slice(0, MAX_IMPORT_CARDS)
           .filter(
             (item): item is Record<string, unknown> =>
-              Boolean(item && typeof item === "object")
+              Boolean(
+                item &&
+                  typeof item === "object" &&
+                  !Array.isArray(item) &&
+                  !hasForbiddenProtoKeys(item as Record<string, unknown>)
+              )
           )
           .map((item): Flashcard | null => {
             const rawDeckId =
               typeof item.deckId === "string" && importedDeckSet.has(item.deckId)
                 ? item.deckId
                 : DEFAULT_DECK_ID;
+            const safeCreatedAt =
+              typeof item.createdAt === "string" && item.createdAt.length <= 64
+                ? item.createdAt
+                : new Date().toISOString();
             if (item.cardType === "text" || (!item.imageUrl && typeof item.frontText === "string")) {
-              const front = typeof item.frontText === "string" ? item.frontText.trim() : "";
-              const back = typeof item.backText === "string" ? item.backText.trim() : "";
+              const front = typeof item.frontText === "string" ? item.frontText.trim().slice(0, 1000) : "";
+              const back = typeof item.backText === "string" ? item.backText.trim().slice(0, 1000) : "";
               if (!front || !back) return null;
               const importedLang: VoiceLang =
                 item.voiceLang === "en-GB" || item.voiceLang === "pt-BR" ? item.voiceLang : "en-US";
               return {
-                id: String(item.id || generateCardId()),
+                id: sanitizeSafeId(item.id, generateCardId),
                 deckId: rawDeckId,
                 cardType: "text",
-                word: front,
+                word: front.slice(0, 200),
                 frontText: front,
                 backText: back,
                 voiceLang: importedLang,
                 srs: parseSrsData(item.srs),
-                createdAt: item.createdAt ? String(item.createdAt) : new Date().toISOString(),
+                createdAt: safeCreatedAt,
               };
             }
-            const wordVal = typeof item.word === "string" ? item.word.trim() : "";
+            const wordVal = typeof item.word === "string" ? item.word.trim().slice(0, 200) : "";
             const imgVal = typeof item.imageUrl === "string" ? sanitizeUrl(item.imageUrl) : "";
             if (!wordVal || !imgVal) return null;
             const source: ImageSource = item.source === "wikimedia" ? "wikimedia" : "unsplash";
             return {
-              id: String(item.id || generateCardId()),
+              id: sanitizeSafeId(item.id, generateCardId),
               deckId: rawDeckId,
               cardType: "image",
               word: wordVal,
-              translation: typeof item.translation === "string" ? item.translation.trim() : undefined,
+              translation:
+                typeof item.translation === "string" ? item.translation.trim().slice(0, 200) : undefined,
               imageUrl: imgVal,
-              authorName: item.authorName ? String(item.authorName).trim() : "Fotógrafo",
+              authorName:
+                typeof item.authorName === "string" && item.authorName.trim()
+                  ? item.authorName.trim().slice(0, 120)
+                  : "Fotógrafo",
               authorUrl: buildAttributionUrl(
                 typeof item.authorUrl === "string" ? item.authorUrl : undefined,
                 source
               ),
               source,
               srs: parseSrsData(item.srs),
-              createdAt: item.createdAt ? String(item.createdAt) : new Date().toISOString(),
+              createdAt: safeCreatedAt,
             };
           })
           .filter((item): item is Flashcard => item !== null);
@@ -1635,7 +1776,7 @@ export default function FlashcardsApp() {
         }
 
         if (parsed && typeof parsed === "object" && "decks" in parsed && Array.isArray(parsed.decks)) {
-          writeDecksToStore(importedDecks);
+          saveDecks(importedDecks);
         }
         saveDeck(validCards);
         if (parsed && typeof parsed === "object" && "profile" in parsed && parsed.profile) {
@@ -1662,7 +1803,6 @@ export default function FlashcardsApp() {
       }
     };
     reader.readAsText(file);
-    e.target.value = "";
   };
 
   const cardById = new Map(cards.map((c) => [c.id, c]));
@@ -1867,16 +2007,64 @@ export default function FlashcardsApp() {
   const avatarInitial = profile.name.trim().charAt(0).toUpperCase() || "E";
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100 antialiased">
+    <div className="min-h-screen bg-[var(--theme-bg)] text-[var(--theme-ink)] antialiased">
       <main className="mx-auto w-full max-w-5xl px-3 py-4 pb-16 sm:px-6 sm:py-6">
         <header className="mb-4 flex flex-col gap-3 sm:mb-5 sm:flex-row sm:items-center sm:justify-between">
-          <div>
-            <h1 className="text-xl font-bold tracking-tight sm:text-2xl">Flashcards com Imagens</h1>
-            <p className="mt-1 text-xs text-slate-600 dark:text-slate-400 sm:text-sm">
-              Busque imagens em português, estude por níveis e exporte para o Anki
-            </p>
+          <div className="flex items-center gap-3">
+            <Image
+              src={siteIcon}
+              alt="Ícone do aplicativo Anco"
+              width={44}
+              height={44}
+              referrerPolicy="no-referrer"
+              className="h-11 w-11 shrink-0 rounded-xl border-2 border-[var(--theme-border)] shadow-[2px_2px_0px_var(--theme-shadow)]"
+            />
+            <div>
+              <h1 className="text-xl font-bold tracking-tight text-[var(--theme-ink)] sm:text-2xl">
+                Anco
+              </h1>
+              <p className="mt-0.5 text-xs text-[var(--theme-muted)] sm:text-sm">
+                Para quem estuda inglês sozinho, desistiu do Anki por ser complicado e quer algo rápido no celular.
+              </p>
+            </div>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            <ThemeToggle />
+            {authUid ? (
+              <>
+                <Link
+                  href="/login"
+                  title={authEmail || "Conta conectada"}
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border-2 border-[var(--theme-border)] bg-[var(--theme-surface)] px-3 py-1.5 text-xs font-bold text-[var(--theme-ink)] shadow-[2px_2px_0px_var(--theme-shadow)] transition-colors hover:bg-[#FFD23F]/40 dark:hover:bg-[#FFD23F]/25 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--theme-border)]"
+                >
+                  {cloudSyncState === "syncing" ? (
+                    <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[#FF4F81]" />
+                  ) : (
+                    <Cloud className="h-3.5 w-3.5 shrink-0 text-[#2FD58F]" />
+                  )}
+                  <span className="max-w-[140px] truncate">
+                    {authEmail || "Conta salva"}
+                  </span>
+                </Link>
+                <button
+                  type="button"
+                  onClick={() => void logOut()}
+                  aria-label="Sair da conta"
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border-2 border-[var(--theme-border)] bg-[var(--theme-surface)] px-3 py-1.5 text-xs font-bold text-[var(--theme-ink)] shadow-[2px_2px_0px_var(--theme-shadow)] transition-colors hover:bg-[var(--theme-surface-alt)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--theme-border)]"
+                >
+                  <LogOut className="h-3.5 w-3.5 shrink-0" />
+                  <span>Sair</span>
+                </button>
+              </>
+            ) : (
+              <Link
+                href="/login"
+                className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg border-2 border-[#1B1340] bg-[#FF4F81] px-3.5 py-2 text-xs font-bold text-[#1B1340] shadow-[2px_2px_0px_var(--theme-shadow)] transition-colors hover:bg-[#FF3A73] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--theme-border)] sm:text-sm"
+              >
+                <LogIn className="h-4 w-4 shrink-0" />
+                <span>Entrar</span>
+              </Link>
+            )}
             <PWAInstallButton />
           </div>
         </header>
@@ -1884,17 +2072,17 @@ export default function FlashcardsApp() {
         <nav
           role="tablist"
           aria-label="Navegação principal"
-          className="mb-4 grid grid-cols-3 gap-1 rounded-xl border border-slate-200 bg-white p-1 shadow-sm dark:border-slate-800 dark:bg-slate-900 sm:mb-5 sm:gap-2 sm:p-1.5"
+          className="mb-4 grid grid-cols-3 gap-1.5 rounded-xl border-2 border-[var(--theme-border)] bg-[var(--theme-surface)] p-1.5 shadow-[4px_4px_0px_var(--theme-shadow)] sm:mb-5 sm:gap-2"
         >
           <button
             type="button"
             role="tab"
             aria-selected={activeTab === "create"}
             onClick={() => setActiveTab("create")}
-            className={`flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg px-2 py-2 text-xs font-semibold whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 sm:gap-2 sm:px-3 sm:text-sm ${
+            className={`flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg px-2 py-2 text-xs font-bold whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--theme-border)] sm:gap-2 sm:px-3 sm:text-sm ${
               activeTab === "create"
-                ? "bg-blue-600 text-white"
-                : "text-slate-600 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800"
+                ? "border-2 border-[#1B1340] bg-[#FF4F81] text-[#1B1340] shadow-[2px_2px_0px_var(--theme-shadow)]"
+                : "border-2 border-transparent text-[var(--theme-muted)] hover:bg-[var(--theme-surface-alt)] hover:text-[var(--theme-ink)]"
             }`}
           >
             <Plus className="h-4 w-4 shrink-0" />
@@ -1912,10 +2100,10 @@ export default function FlashcardsApp() {
                 void handleCacheDeckOffline(cards, profile);
               }
             }}
-            className={`flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg px-2 py-2 text-xs font-semibold whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 sm:gap-2 sm:px-3 sm:text-sm ${
+            className={`flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg px-2 py-2 text-xs font-bold whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--theme-border)] sm:gap-2 sm:px-3 sm:text-sm ${
               activeTab === "study"
-                ? "bg-blue-600 text-white"
-                : "text-slate-600 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800"
+                ? "border-2 border-[#1B1340] bg-[#FF4F81] text-[#1B1340] shadow-[2px_2px_0px_var(--theme-shadow)]"
+                : "border-2 border-transparent text-[var(--theme-muted)] hover:bg-[var(--theme-surface-alt)] hover:text-[var(--theme-ink)]"
             }`}
           >
             <BookOpen className="h-4 w-4 shrink-0" />
@@ -1930,10 +2118,10 @@ export default function FlashcardsApp() {
               setReferenceNowMs(Date.now());
               setActiveTab("list");
             }}
-            className={`flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg px-2 py-2 text-xs font-semibold whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 sm:gap-2 sm:px-3 sm:text-sm ${
+            className={`flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg px-2 py-2 text-xs font-bold whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--theme-border)] sm:gap-2 sm:px-3 sm:text-sm ${
               activeTab === "list"
-                ? "bg-blue-600 text-white"
-                : "text-slate-600 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800"
+                ? "border-2 border-[#1B1340] bg-[#FF4F81] text-[#1B1340] shadow-[2px_2px_0px_var(--theme-shadow)]"
+                : "border-2 border-transparent text-[var(--theme-muted)] hover:bg-[var(--theme-surface-alt)] hover:text-[var(--theme-ink)]"
             }`}
           >
             <Layers className="h-4 w-4 shrink-0" />
@@ -1943,14 +2131,14 @@ export default function FlashcardsApp() {
 
         {/* Criar Cartão */}
         {activeTab === "create" && (
-          <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900 sm:p-6">
+          <section className="rounded-xl border-2 border-[var(--theme-border)] bg-[var(--theme-surface)] p-4 shadow-[4px_4px_0px_var(--theme-shadow)] sm:p-6">
             <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-              <h2 className="text-lg font-bold">Novo cartão</h2>
+              <h2 className="text-lg font-bold text-[var(--theme-ink)]">Novo cartão</h2>
 
               <div
                 role="group"
                 aria-label="Tipo de cartão"
-                className="grid w-full grid-cols-2 gap-1 rounded-lg border border-slate-200 bg-slate-100 p-1 dark:border-slate-700 dark:bg-slate-950 sm:w-auto"
+                className="grid w-full grid-cols-2 gap-1 rounded-lg border-2 border-[var(--theme-border)] bg-[var(--theme-surface-alt)] p-1 sm:w-auto"
               >
                 <button
                   type="button"
@@ -1959,10 +2147,10 @@ export default function FlashcardsApp() {
                     setCreateMode("image");
                     setSaveAlert(null);
                   }}
-                  className={`inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${
+                  className={`inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-bold transition-colors ${
                     createMode === "image"
-                      ? "bg-white text-slate-900 shadow-sm dark:bg-slate-800 dark:text-slate-100"
-                      : "text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100"
+                      ? "border border-[#1B1340] bg-[#FFD23F] text-[#1B1340] shadow-[1px_1px_0px_var(--theme-shadow)]"
+                      : "text-[var(--theme-muted)] hover:text-[var(--theme-ink)]"
                   }`}
                 >
                   <ImageIcon className="h-3.5 w-3.5" />
@@ -1976,10 +2164,10 @@ export default function FlashcardsApp() {
                     setCreateMode("text");
                     setSaveAlert(null);
                   }}
-                  className={`inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${
+                  className={`inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-bold transition-colors ${
                     createMode === "text"
-                      ? "bg-white text-slate-900 shadow-sm dark:bg-slate-800 dark:text-slate-100"
-                      : "text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100"
+                      ? "border border-[#1B1340] bg-[#FFD23F] text-[#1B1340] shadow-[1px_1px_0px_var(--theme-shadow)]"
+                      : "text-[var(--theme-muted)] hover:text-[var(--theme-ink)]"
                   }`}
                 >
                   <FileText className="h-3.5 w-3.5" />
@@ -1989,14 +2177,17 @@ export default function FlashcardsApp() {
             </div>
 
             <form onSubmit={handleSaveCard} noValidate>
-              {/* Escolha do Arquivo / Baralho de destino */}
-              <div className="mb-4 rounded-lg border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950">
+              {/* Passo 1: Escolha do Arquivo / Baralho de destino */}
+              <div className="mb-4 rounded-lg border-2 border-[var(--theme-border)] bg-[var(--theme-surface-alt)] p-3">
                 <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
                   <label
                     htmlFor="create-deck-select"
-                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-300 sm:text-sm"
+                    className="inline-flex items-center gap-2 text-xs font-bold text-[var(--theme-ink)] sm:text-sm"
                   >
-                    <Folder className="h-4 w-4 text-blue-600 dark:text-blue-400" />
+                    <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-[#1B1340] bg-[#FF4F81] text-xs font-bold text-[#1B1340]">
+                      1
+                    </span>
+                    <Folder className="h-4 w-4 text-[var(--theme-ink)]" />
                     <span>Arquivo de destino deste cartão:</span>
                   </label>
                   <div className="flex flex-wrap items-center gap-2">
@@ -2004,7 +2195,7 @@ export default function FlashcardsApp() {
                       id="create-deck-select"
                       value={safeCreateDeckId}
                       onChange={(e) => setCreateDeckId(e.target.value)}
-                      className="min-h-[40px] flex-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 sm:flex-initial sm:text-sm"
+                      className="min-h-[40px] flex-1 rounded-lg border-2 border-[var(--theme-border)] bg-[var(--theme-surface)] px-3 py-1.5 text-xs font-bold text-[var(--theme-ink)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--theme-border)] sm:flex-initial sm:text-sm"
                     >
                       {decks.map((deck) => (
                         <option key={deck.id} value={deck.id}>
@@ -2018,16 +2209,16 @@ export default function FlashcardsApp() {
                         setIsAddingCreateDeck((prev) => !prev);
                         setNewCreateDeckName("");
                       }}
-                      className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+                      className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border-2 border-[var(--theme-border)] bg-[var(--theme-surface)] px-3 py-1.5 text-xs font-bold text-[var(--theme-ink)] shadow-[2px_2px_0px_var(--theme-shadow)] hover:bg-[#FFD23F]/40 dark:hover:bg-[#FFD23F]/25"
                     >
-                      <FolderPlus className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
+                      <FolderPlus className="h-3.5 w-3.5 text-[#FF4F81]" />
                       <span>Novo arquivo</span>
                     </button>
                   </div>
                 </div>
 
                 {isAddingCreateDeck && (
-                  <div className="mt-2.5 flex flex-col gap-2 border-t border-slate-200 pt-2.5 dark:border-slate-800 sm:flex-row">
+                  <div className="mt-2.5 flex flex-col gap-2 border-t border-[var(--theme-border)]/25 pt-2.5 sm:flex-row">
                     <input
                       type="text"
                       maxLength={40}
@@ -2041,13 +2232,13 @@ export default function FlashcardsApp() {
                       }}
                       placeholder="Ex.: Viagem, Verbos, Trabalho..."
                       aria-label="Nome do novo arquivo"
-                      className="min-h-[40px] flex-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-900 placeholder:text-slate-400 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                      className="min-h-[40px] flex-1 rounded-lg border-2 border-[var(--theme-border)] bg-[var(--theme-surface)] px-3 py-1.5 text-sm text-[var(--theme-ink)] placeholder:text-[var(--theme-muted)]/75 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--theme-border)]"
                     />
                     <div className="flex gap-2">
                       <button
                         type="button"
                         onClick={() => handleCreateDeck(newCreateDeckName, "create")}
-                        className="inline-flex min-h-[40px] flex-1 items-center justify-center rounded-lg bg-blue-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-blue-700 sm:flex-initial"
+                        className="inline-flex min-h-[40px] flex-1 items-center justify-center rounded-lg border-2 border-[#1B1340] bg-[#FF4F81] px-3.5 py-1.5 text-xs font-bold text-[#1B1340] shadow-[2px_2px_0px_var(--theme-shadow)] hover:bg-[#FF3A73] sm:flex-initial"
                       >
                         Criar arquivo
                       </button>
@@ -2057,7 +2248,7 @@ export default function FlashcardsApp() {
                           setIsAddingCreateDeck(false);
                           setNewCreateDeckName("");
                         }}
-                        className="inline-flex min-h-[40px] items-center justify-center rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:hover:bg-slate-800"
+                        className="inline-flex min-h-[40px] items-center justify-center rounded-lg border-2 border-[var(--theme-border)] bg-[var(--theme-surface)] px-3 py-1.5 text-xs font-bold text-[var(--theme-ink)] hover:bg-[var(--theme-surface-alt)]"
                       >
                         Cancelar
                       </button>
@@ -2069,8 +2260,11 @@ export default function FlashcardsApp() {
               {createMode === "image" ? (
                 <>
                   <div className="mb-3 flex flex-col gap-2">
-                    <label htmlFor="word-input" className="text-sm font-semibold">
-                      Palavra em português
+                    <label htmlFor="word-input" className="inline-flex items-center gap-2 text-sm font-bold text-[var(--theme-ink)]">
+                      <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-[#1B1340] bg-[#FF4F81] text-xs font-bold text-[#1B1340]">
+                        2
+                      </span>
+                      <span>Palavra em português</span>
                     </label>
                     <div className="flex flex-col gap-2.5 sm:flex-row">
                       <input
@@ -2087,13 +2281,13 @@ export default function FlashcardsApp() {
                         }}
                         placeholder="Ex.: maçã, cadeira, farol, montanha"
                         autoComplete="off"
-                        className="min-h-[44px] flex-1 rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-base text-slate-900 placeholder:text-slate-400 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                        className="min-h-[44px] flex-1 rounded-lg border-2 border-[var(--theme-border)] bg-[var(--theme-surface-alt)] px-3 py-2 text-base text-[var(--theme-ink)] placeholder:text-[var(--theme-muted)]/75 focus:bg-[var(--theme-surface)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--theme-border)]"
                       />
                       <button
                         type="button"
                         onClick={handleSearch}
                         disabled={searching}
-                        className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
+                        className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg border-2 border-[#1B1340] bg-[#FF4F81] px-4 py-2 text-sm font-bold text-[#1B1340] shadow-[2px_2px_0px_var(--theme-shadow)] transition-colors hover:bg-[#FF3A73] disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--theme-border)]"
                       >
                         {searching ? (
                           <>
@@ -2114,12 +2308,12 @@ export default function FlashcardsApp() {
                     <div
                       role="status"
                       aria-live="polite"
-                      className={`mt-3 rounded-lg border px-3.5 py-2.5 text-sm font-medium ${
+                      className={`mt-3 rounded-lg border-2 border-[var(--theme-border)] px-3.5 py-2.5 text-sm font-semibold text-[var(--theme-ink)] ${
                         searchAlert.type === "error"
-                          ? "border-red-200 bg-red-50 text-red-700 dark:border-red-900/50 dark:bg-red-950/50 dark:text-red-300"
+                          ? "bg-[#FF4F81]/25"
                           : searchAlert.type === "success"
-                            ? "border-green-200 bg-green-50 text-green-700 dark:border-green-900/50 dark:bg-green-950/50 dark:text-green-300"
-                            : "border-blue-200 bg-blue-50 text-blue-700 dark:border-blue-900/50 dark:bg-blue-950/50 dark:text-blue-300"
+                            ? "bg-[#2FD58F]/35 dark:bg-[#2FD58F]/25"
+                            : "bg-[#FFD23F]/45 dark:bg-[#FFD23F]/22"
                       }`}
                     >
                       {searchAlert.message}
@@ -2148,10 +2342,10 @@ export default function FlashcardsApp() {
                               setSaveAlert(null);
                             }}
                             onKeyDown={(e) => handleThumbKeyDown(e, index)}
-                            className={`group relative aspect-[4/3] min-h-[44px] overflow-hidden rounded-lg border-[3px] bg-slate-100 transition-all focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 dark:bg-slate-800 ${
+                            className={`group relative aspect-[4/3] min-h-[44px] overflow-hidden rounded-lg border-2 bg-[var(--theme-surface-alt)] transition-all focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--theme-border)] ${
                               isSelected
-                                ? "border-blue-600 ring-4 ring-blue-500/20"
-                                : "border-transparent hover:border-slate-400"
+                                ? "border-[#1B1340] ring-4 ring-[#FFD23F] shadow-[3px_3px_0px_var(--theme-shadow)]"
+                                : "border-[var(--theme-border)]/45 hover:border-[var(--theme-border)]"
                             }`}
                           >
                             {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -2163,7 +2357,7 @@ export default function FlashcardsApp() {
                               className="h-full w-full object-cover"
                             />
                             {isSelected && (
-                              <span className="absolute right-1.5 bottom-1.5 inline-flex items-center gap-1 rounded-md bg-blue-600 px-2 py-0.5 text-xs font-bold text-white shadow">
+                              <span className="absolute right-1.5 bottom-1.5 inline-flex items-center gap-1 rounded-md border border-[#1B1340] bg-[#FFD23F] px-2 py-0.5 text-xs font-bold text-[#1B1340] shadow-[1px_1px_0px_var(--theme-shadow)]">
                                 <Check className="h-3 w-3" />
                                 Selecionada
                               </span>
@@ -2175,7 +2369,7 @@ export default function FlashcardsApp() {
                   )}
 
                   {selectedPhoto && (
-                    <p className="mt-2.5 text-xs text-slate-600 dark:text-slate-400">
+                    <p className="mt-2.5 text-xs text-[var(--theme-muted)]">
                       <Attribution
                         authorName={selectedPhoto.authorName}
                         authorUrl={selectedPhoto.authorUrl}
@@ -2186,9 +2380,13 @@ export default function FlashcardsApp() {
                 </>
               ) : (
                 <div className="flex flex-col gap-3.5">
-                  <div className="flex flex-col gap-1.5">
-                    <label htmlFor="front-text-input" className="text-sm font-semibold">
-                      Frente do cartão
+                  <div className="flex flex-col gap-1.5 rounded-lg border-2 border-[var(--theme-border)] bg-[#FFD23F]/30 dark:bg-[#FFD23F]/18 p-3">
+                    <label htmlFor="front-text-input" className="inline-flex items-center gap-2 text-sm font-bold text-[var(--theme-ink)]">
+                      <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-[#1B1340] bg-[#FF4F81] text-xs font-bold text-[#1B1340]">
+                        2
+                      </span>
+                      <span className="inline-block h-3 w-3 rounded-xs border border-[#1B1340] bg-[#FFD23F]" aria-hidden="true" />
+                      <span>Frente do cartão</span>
                     </label>
                     <textarea
                       ref={frontTextRef}
@@ -2197,14 +2395,18 @@ export default function FlashcardsApp() {
                       value={frontText}
                       onChange={(e) => setFrontText(e.target.value)}
                       placeholder="Digite a pergunta, palavra ou frase da frente..."
-                      className="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2.5 text-base text-slate-900 placeholder:text-slate-400 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                      className="w-full rounded-lg border-2 border-[var(--theme-border)] bg-[var(--theme-surface)] px-3 py-2.5 text-base text-[var(--theme-ink)] placeholder:text-[var(--theme-muted)]/75 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--theme-border)]"
                     />
                   </div>
 
-                  <div className="flex flex-col gap-1.5">
+                  <div className="flex flex-col gap-1.5 rounded-lg border-2 border-[var(--theme-border)] bg-[#2FD58F]/25 dark:bg-[#2FD58F]/18 p-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <label htmlFor="back-text-input" className="text-sm font-semibold">
-                        Verso do cartão
+                      <label htmlFor="back-text-input" className="inline-flex items-center gap-2 text-sm font-bold text-[var(--theme-ink)]">
+                        <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-[#1B1340] bg-[#FF4F81] text-xs font-bold text-[#1B1340]">
+                          3
+                        </span>
+                        <span className="inline-block h-3 w-3 rounded-xs border border-[#1B1340] bg-[#2FD58F]" aria-hidden="true" />
+                        <span>Verso do cartão</span>
                       </label>
 
                       <div className="flex flex-wrap items-center gap-2">
@@ -2215,7 +2417,7 @@ export default function FlashcardsApp() {
                           id="voice-lang-select"
                           value={voiceLang}
                           onChange={(e) => setVoiceLang(e.target.value as VoiceLang)}
-                          className="min-h-[36px] rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1 text-xs font-medium text-slate-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                          className="min-h-[36px] rounded-lg border-2 border-[var(--theme-border)] bg-[var(--theme-surface)] px-2.5 py-1 text-xs font-bold text-[var(--theme-ink)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--theme-border)]"
                         >
                           <option value="en-US">Voz: Inglês (EUA)</option>
                           <option value="en-GB">Voz: Inglês (RU)</option>
@@ -2231,9 +2433,9 @@ export default function FlashcardsApp() {
                               backTextRef.current?.focus();
                             });
                           }}
-                          className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-300 bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-800 transition-colors hover:bg-slate-200 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700"
+                          className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border-2 border-[var(--theme-border)] bg-[var(--theme-surface)] px-3 py-1 text-xs font-bold text-[var(--theme-ink)] shadow-[2px_2px_0px_var(--theme-shadow)] transition-colors hover:bg-[#FFD23F]/40 dark:hover:bg-[#FFD23F]/25 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--theme-border)]"
                         >
-                          <Volume2 className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
+                          <Volume2 className="h-3.5 w-3.5 text-[#FF4F81]" />
                           <span>{isSpeaking ? "Falando..." : "Ouvir pronúncia"}</span>
                         </button>
                       </div>
@@ -2246,23 +2448,28 @@ export default function FlashcardsApp() {
                       value={backText}
                       onChange={(e) => setBackText(e.target.value)}
                       placeholder="Digite a palavra ou frase em inglês para ouvir a pronúncia no verso..."
-                      className="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2.5 text-base text-slate-900 placeholder:text-slate-400 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                      className="w-full rounded-lg border-2 border-[var(--theme-border)] bg-[var(--theme-surface)] px-3 py-2.5 text-base text-[var(--theme-ink)] placeholder:text-[var(--theme-muted)]/75 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--theme-border)]"
                     />
                   </div>
                 </div>
               )}
 
-              <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 pt-4 dark:border-slate-800">
-                <span className="text-sm text-slate-600 dark:text-slate-400">
-                  {createMode === "text"
-                    ? "Preencha a frente e o verso em texto e salve o cartão."
-                    : selectedPhoto
-                      ? 'Imagem selecionada. Clique em "Salvar cartão".'
-                      : "Busque e selecione 1 imagem para a frente do cartão."}
+              <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t-2 border-[var(--theme-border)]/20 pt-4">
+                <span className="inline-flex items-center gap-2 text-sm text-[var(--theme-muted)]">
+                  <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-[#1B1340] bg-[#FF4F81] text-xs font-bold text-[#1B1340]">
+                    {createMode === "text" ? "4" : "3"}
+                  </span>
+                  <span>
+                    {createMode === "text"
+                      ? "Preencha a frente e o verso em texto e salve o cartão."
+                      : selectedPhoto
+                        ? 'Imagem selecionada. Clique em "Salvar cartão".'
+                        : "Busque e selecione 1 imagem para a frente do cartão."}
+                  </span>
                 </span>
                 <button
                   type="submit"
-                  className="inline-flex min-h-[44px] items-center justify-center rounded-lg bg-blue-600 px-5 py-2 text-sm font-semibold text-white transition-colors hover:bg-blue-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
+                  className="inline-flex min-h-[44px] items-center justify-center rounded-lg border-2 border-[#1B1340] bg-[#FF4F81] px-5 py-2 text-sm font-bold text-[#1B1340] shadow-[3px_3px_0px_var(--theme-shadow)] transition-colors hover:bg-[#FF3A73] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--theme-border)]"
                 >
                   Salvar cartão
                 </button>
@@ -2272,10 +2479,10 @@ export default function FlashcardsApp() {
                 <div
                   role="status"
                   aria-live="polite"
-                  className={`mt-3 rounded-lg border px-3.5 py-2.5 text-sm font-medium ${
+                  className={`mt-3 rounded-lg border-2 border-[var(--theme-border)] px-3.5 py-2.5 text-sm font-semibold text-[var(--theme-ink)] ${
                     saveAlert.type === "error"
-                      ? "border-red-200 bg-red-50 text-red-700 dark:border-red-900/50 dark:bg-red-950/50 dark:text-red-300"
-                      : "border-green-200 bg-green-50 text-green-700 dark:border-green-900/50 dark:bg-green-950/50 dark:text-green-300"
+                      ? "bg-[#FF4F81]/25"
+                      : "bg-[#2FD58F]/35 dark:bg-[#2FD58F]/25"
                   }`}
                 >
                   {saveAlert.message}
@@ -2289,9 +2496,9 @@ export default function FlashcardsApp() {
         {activeTab === "study" && (
           <div className="flex flex-col gap-4 sm:gap-5">
             {/* Banner Personalizável + Foto de Perfil + Barra de XP e Patamares */}
-            <section className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900">
+            <section className="overflow-hidden rounded-xl border-2 border-[var(--theme-border)] bg-[var(--theme-surface)] shadow-[4px_4px_0px_var(--theme-shadow)]">
               {/* Banner */}
-              <div className={`relative h-28 w-full sm:h-36 ${getBannerPresetClass(profile.bannerPreset)}`}>
+              <div className={`relative h-28 w-full border-b-2 border-[var(--theme-border)] sm:h-36 ${getBannerPresetClass(profile.bannerPreset)}`}>
                 {activeBannerUrl && (
                   /* eslint-disable-next-line @next/next/no-img-element */
                   <img
@@ -2304,13 +2511,13 @@ export default function FlashcardsApp() {
                 )}
                 <div
                   aria-hidden="true"
-                  className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/45 via-black/15 to-transparent"
+                  className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#1B1340]/45 via-[#1B1340]/15 to-transparent"
                 />
 
                 <button
                   type="button"
                   onClick={openProfileEditor}
-                  className="absolute right-3 bottom-3 inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-slate-950/70 px-3 py-1.5 text-xs font-semibold text-white backdrop-blur-sm transition-colors hover:bg-slate-950/90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
+                  className="absolute right-3 bottom-3 inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border-2 border-[var(--theme-border)] bg-[var(--theme-surface)] px-3 py-1.5 text-xs font-bold text-[var(--theme-ink)] shadow-[2px_2px_0px_var(--theme-shadow)] transition-colors hover:bg-[#FFD23F] hover:text-[#1B1340] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--theme-border)]"
                 >
                   <Palette className="h-3.5 w-3.5 shrink-0" />
                   <span>{isEditingProfile ? "Fechar edição" : "Personalizar"}</span>
@@ -2325,7 +2532,7 @@ export default function FlashcardsApp() {
                       type="button"
                       onClick={openProfileEditor}
                       aria-label="Personalizar foto de perfil e banner"
-                      className="group relative -mt-10 h-20 w-20 shrink-0 overflow-hidden rounded-full border-4 border-white bg-slate-200 shadow-md transition-transform hover:scale-[1.03] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 dark:border-slate-900 dark:bg-slate-800 sm:-mt-12 sm:h-24 sm:w-24"
+                      className="group relative -mt-10 h-20 w-20 shrink-0 overflow-hidden rounded-full border-[3px] border-[var(--theme-border)] bg-[#FFD23F] shadow-[3px_3px_0px_var(--theme-shadow)] transition-transform hover:scale-[1.03] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--theme-border)] sm:-mt-12 sm:h-24 sm:w-24"
                     >
                       {activeAvatarUrl ? (
                         /* eslint-disable-next-line @next/next/no-img-element */
@@ -2341,28 +2548,28 @@ export default function FlashcardsApp() {
                           className="h-full w-full object-cover"
                         />
                       ) : (
-                        <div className="flex h-full w-full items-center justify-center bg-blue-600 text-2xl font-bold text-white sm:text-3xl">
+                        <div className="flex h-full w-full items-center justify-center bg-[#FF4F81] text-2xl font-bold text-[#1B1340] sm:text-3xl">
                           {avatarInitial || <User className="h-8 w-8" />}
                         </div>
                       )}
-                      <span className="absolute inset-0 flex items-center justify-center bg-black/45 text-white opacity-0 transition-opacity group-hover:opacity-100">
+                      <span className="absolute inset-0 flex items-center justify-center bg-[#1B1340]/55 text-white opacity-0 transition-opacity group-hover:opacity-100">
                         <Camera className="h-5 w-5" />
                       </span>
                     </button>
 
                     <div className="min-w-0 pt-1">
-                      <h2 className="truncate text-lg font-bold tracking-tight sm:text-xl">
+                      <h2 className="truncate text-lg font-bold tracking-tight text-[var(--theme-ink)] sm:text-xl">
                         {profile.name}
                       </h2>
-                      <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-600 dark:text-slate-400 sm:text-sm">
-                        <span className="inline-flex items-center gap-1 font-semibold text-blue-700 dark:text-blue-400">
-                          <PatamarIcon level={patamarProgress.current.level} className="h-3.5 w-3.5 shrink-0" />
+                      <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[var(--theme-muted)] sm:text-sm">
+                        <span className="inline-flex items-center gap-1 font-bold text-[var(--theme-ink)]">
+                          <PatamarIcon level={patamarProgress.current.level} className="h-3.5 w-3.5 shrink-0 text-[#FF4F81]" />
                           <span>
                             Patamar {patamarProgress.current.level}: {patamarProgress.current.name}
                           </span>
                         </span>
                         <span aria-hidden="true">·</span>
-                        <span className="font-semibold tabular-nums">{patamarProgress.safeXp} XP</span>
+                        <span className="font-bold tabular-nums text-[var(--theme-ink)]">{patamarProgress.safeXp} XP</span>
                       </div>
                     </div>
                   </div>
@@ -2371,9 +2578,9 @@ export default function FlashcardsApp() {
                     type="button"
                     aria-expanded={showPatamares}
                     onClick={() => setShowPatamares((prev) => !prev)}
-                    className="inline-flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 sm:w-auto"
+                    className="inline-flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-lg border-2 border-[#1B1340] bg-[#FFD23F] px-3 py-1.5 text-xs font-bold text-[#1B1340] shadow-[2px_2px_0px_var(--theme-shadow)] transition-colors hover:bg-[#F5C62E] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--theme-border)] sm:w-auto"
                   >
-                    <Trophy className="h-3.5 w-3.5 text-amber-500" />
+                    <Trophy className="h-3.5 w-3.5 text-[#1B1340]" />
                     <span>Patamares ({patamarProgress.current.level}/{PATAMARES.length})</span>
                     {showPatamares ? (
                       <ChevronUp className="h-3.5 w-3.5" />
@@ -2386,10 +2593,12 @@ export default function FlashcardsApp() {
                 {/* Barra de XP */}
                 <div className="mt-4">
                   <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 text-xs">
-                    <span className="font-medium text-slate-600 dark:text-slate-400">
-                      Cada cartão marcado como <strong className="text-emerald-700 dark:text-emerald-400">Ótimo</strong> dá +{XP_PER_OTIMO} XP
+                    <span className="font-medium text-[var(--theme-muted)]">
+                      Cada cartão marcado como{" "}
+                      <strong className="rounded bg-[#2FD58F]/35 dark:bg-[#2FD58F]/25 px-1.5 py-0.5 text-[var(--theme-ink)]">Ótimo</strong>{" "}
+                      dá +{XP_PER_OTIMO} XP
                     </span>
-                    <span className="font-semibold tabular-nums text-slate-700 dark:text-slate-300">
+                    <span className="font-bold tabular-nums text-[var(--theme-ink)]">
                       {patamarProgress.next
                         ? `Faltam ${patamarProgress.xpRemaining} XP para ${patamarProgress.next.name}`
                         : "Patamar máximo alcançado!"}
@@ -2401,10 +2610,10 @@ export default function FlashcardsApp() {
                     aria-valuenow={patamarProgress.progressPercent}
                     aria-valuemin={0}
                     aria-valuemax={100}
-                    className="h-3 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800"
+                    className="h-3.5 w-full overflow-hidden rounded-full border-2 border-[var(--theme-border)] bg-[var(--theme-surface-alt)]"
                   >
                     <div
-                      className="h-full rounded-full bg-gradient-to-r from-blue-600 to-emerald-500 transition-[width] duration-300 motion-reduce:transition-none"
+                      className="h-full rounded-full bg-[#FF4F81] transition-[width] duration-300 motion-reduce:transition-none"
                       style={{ width: `${patamarProgress.progressPercent}%` }}
                     />
                   </div>
@@ -2412,10 +2621,10 @@ export default function FlashcardsApp() {
 
                 {/* Painel de Patamares */}
                 {showPatamares && (
-                  <div className="mt-4 border-t border-slate-200 pt-4 dark:border-slate-800">
+                  <div className="mt-4 border-t-2 border-[var(--theme-border)]/20 pt-4">
                     <div className="mb-2.5 flex items-center justify-between">
-                      <h3 className="text-sm font-bold">Patamares de Estudo</h3>
-                      <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                      <h3 className="text-sm font-bold text-[var(--theme-ink)]">Patamares de Estudo</h3>
+                      <span className="text-xs font-bold text-[var(--theme-muted)] tabular-nums">
                         Total: {patamarProgress.safeXp} XP
                       </span>
                     </div>
@@ -2426,36 +2635,38 @@ export default function FlashcardsApp() {
                         return (
                           <div
                             key={tier.id}
-                            className={`rounded-lg border p-3 text-xs transition-colors ${
+                            className={`rounded-lg border-2 p-3 text-xs transition-colors ${
                               isCurrent
-                                ? "border-blue-500 bg-blue-50/70 dark:border-blue-500 dark:bg-blue-950/40"
+                                ? "border-[#1B1340] bg-[#FFD23F] text-[#1B1340] shadow-[2px_2px_0px_var(--theme-shadow)]"
                                 : unlocked
-                                  ? "border-emerald-200 bg-emerald-50/50 dark:border-emerald-900/50 dark:bg-emerald-950/20"
-                                  : "border-slate-200 bg-slate-50 opacity-75 dark:border-slate-800 dark:bg-slate-950"
+                                  ? "border-[var(--theme-border)] bg-[#2FD58F]/35 dark:bg-[#2FD58F]/22 text-[var(--theme-ink)]"
+                                  : "border-[var(--theme-border)]/45 bg-[var(--theme-surface-alt)] text-[var(--theme-ink)] opacity-85"
                             }`}
                           >
                             <div className="flex items-center justify-between gap-2">
-                              <span className="inline-flex items-center gap-1.5 font-bold text-slate-900 dark:text-slate-100">
+                              <span className="inline-flex items-center gap-1.5 font-bold">
                                 <PatamarIcon
                                   level={tier.level}
                                   className={`h-4 w-4 shrink-0 ${
-                                    unlocked
-                                      ? "text-emerald-600 dark:text-emerald-400"
-                                      : "text-slate-400"
+                                    isCurrent
+                                      ? "text-[#1B1340]"
+                                      : unlocked
+                                        ? "text-[var(--theme-ink)]"
+                                        : "text-[var(--theme-muted)]"
                                   }`}
                                 />
                                 <span>{tier.level}. {tier.name}</span>
                               </span>
                               {unlocked ? (
-                                <Unlock className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                                <Unlock className={`h-3.5 w-3.5 shrink-0 ${isCurrent ? "text-[#1B1340]" : "text-[var(--theme-ink)]"}`} />
                               ) : (
-                                <Lock className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                                <Lock className="h-3.5 w-3.5 shrink-0 text-[var(--theme-muted)]" />
                               )}
                             </div>
-                            <p className="mt-1 text-[11px] text-slate-600 dark:text-slate-400">
+                            <p className={`mt-1 text-[11px] ${isCurrent ? "text-[#1B1340]/85" : "text-[var(--theme-muted)]"}`}>
                               {tier.description}
                             </p>
-                            <p className="mt-1.5 font-semibold tabular-nums text-slate-700 dark:text-slate-300">
+                            <p className="mt-1.5 font-bold tabular-nums">
                               {unlocked ? `Liberado (${tier.minXp} XP)` : `Requer ${tier.minXp} XP`}
                             </p>
                           </div>
@@ -2469,15 +2680,15 @@ export default function FlashcardsApp() {
                 {isEditingProfile && (
                   <form
                     onSubmit={handleSaveProfile}
-                    className="mt-4 border-t border-slate-200 pt-4 dark:border-slate-800"
+                    className="mt-4 border-t-2 border-[var(--theme-border)]/20 pt-4"
                   >
                     <div className="mb-3 flex items-center justify-between gap-2">
-                      <h3 className="text-sm font-bold">Personalizar perfil e banner</h3>
+                      <h3 className="text-sm font-bold text-[var(--theme-ink)]">Personalizar perfil e banner</h3>
                       <button
                         type="button"
                         onClick={() => setIsEditingProfile(false)}
                         aria-label="Fechar edição de perfil"
-                        className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+                        className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-lg text-[var(--theme-ink)] hover:bg-[var(--theme-surface-alt)]"
                       >
                         <X className="h-4 w-4" />
                       </button>
@@ -2487,7 +2698,7 @@ export default function FlashcardsApp() {
                       {/* Nome + Foto de Perfil */}
                       <div className="flex flex-col gap-3">
                         <div>
-                          <label htmlFor="profile-name-input" className="mb-1 block text-xs font-semibold">
+                          <label htmlFor="profile-name-input" className="mb-1 block text-xs font-bold text-[var(--theme-ink)]">
                             Seu nome ou apelido
                           </label>
                           <input
@@ -2497,17 +2708,17 @@ export default function FlashcardsApp() {
                             value={draftName}
                             onChange={(e) => setDraftName(e.target.value)}
                             placeholder="Ex.: Ana, Estudante..."
-                            className="min-h-[44px] w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                            className="min-h-[44px] w-full rounded-lg border-2 border-[var(--theme-border)] bg-[var(--theme-surface-alt)] px-3 py-2 text-sm text-[var(--theme-ink)] focus:bg-[var(--theme-surface)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--theme-border)]"
                           />
                         </div>
 
                         <div>
-                          <span className="mb-1 block text-xs font-semibold">Foto de perfil (bolinha)</span>
+                          <span className="mb-1 block text-xs font-bold text-[var(--theme-ink)]">Foto de perfil (bolinha)</span>
                           <div className="flex flex-wrap gap-2">
                             <button
                               type="button"
                               onClick={() => avatarFileInputRef.current?.click()}
-                              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-300 bg-slate-100 px-3 py-1.5 text-xs font-semibold hover:bg-slate-200 dark:border-slate-700 dark:bg-slate-800 dark:hover:bg-slate-700"
+                              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border-2 border-[var(--theme-border)] bg-[var(--theme-surface-alt)] px-3 py-1.5 text-xs font-bold text-[var(--theme-ink)] hover:bg-[#FFD23F]/40 dark:hover:bg-[#FFD23F]/25"
                             >
                               <Camera className="h-3.5 w-3.5" />
                               <span>Enviar foto</span>
@@ -2519,7 +2730,7 @@ export default function FlashcardsApp() {
                                   setDraftAvatarUrl("");
                                   setDraftAvatarCrop(DEFAULT_AVATAR_CROP);
                                 }}
-                                className="inline-flex min-h-[40px] items-center gap-1 rounded-lg bg-red-50 px-3 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-100 dark:bg-red-950/60 dark:text-red-300"
+                                className="inline-flex min-h-[40px] items-center gap-1 rounded-lg border-2 border-[var(--theme-border)] bg-[#FF4F81]/20 px-3 py-1.5 text-xs font-bold text-[var(--theme-ink)] hover:bg-[#FF4F81] hover:text-[#1B1340]"
                               >
                                 <Trash2 className="h-3.5 w-3.5" />
                                 <span>Remover foto</span>
@@ -2546,20 +2757,20 @@ export default function FlashcardsApp() {
                                 : "Ou cole o link (URL) da foto de perfil"
                             }
                             aria-label="Link da foto de perfil"
-                            className="mt-2 min-h-[40px] w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-1.5 text-xs text-slate-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                            className="mt-2 min-h-[40px] w-full rounded-lg border-2 border-[var(--theme-border)] bg-[var(--theme-surface-alt)] px-3 py-1.5 text-xs text-[var(--theme-ink)] focus:bg-[var(--theme-surface)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--theme-border)]"
                           />
 
                           {sanitizeProfileImageSrc(draftAvatarUrl) && (
-                            <div className="mt-3 rounded-lg border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950">
+                            <div className="mt-3 rounded-lg border-2 border-[var(--theme-border)] bg-[var(--theme-surface-alt)] p-3">
                               <div className="mb-2 flex items-center justify-between gap-2">
-                                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200">
-                                  <Move className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
+                                <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[var(--theme-ink)]">
+                                  <Move className="h-3.5 w-3.5 text-[#FF4F81]" />
                                   <span>Ajustar foto dentro da bolinha</span>
                                 </span>
                                 <button
                                   type="button"
                                   onClick={() => setDraftAvatarCrop(DEFAULT_AVATAR_CROP)}
-                                  className="inline-flex min-h-[32px] items-center gap-1 rounded-md px-2 py-1 text-[11px] font-semibold text-blue-600 hover:bg-blue-50 dark:text-blue-400 dark:hover:bg-blue-950/60"
+                                  className="inline-flex min-h-[32px] items-center gap-1 rounded-md border border-[var(--theme-border)] bg-[var(--theme-surface)] px-2 py-1 text-[11px] font-bold text-[var(--theme-ink)] hover:bg-[#FFD23F] hover:text-[#1B1340]"
                                 >
                                   <RotateCcw className="h-3 w-3" />
                                   <span>Centralizar</span>
@@ -2574,7 +2785,7 @@ export default function FlashcardsApp() {
                                     onPointerUp={handleAvatarPointerUp}
                                     onPointerCancel={handleAvatarPointerUp}
                                     title="Arraste para posicionar a foto"
-                                    className="relative h-24 w-24 shrink-0 cursor-grab touch-none overflow-hidden rounded-full border-4 border-white bg-slate-200 shadow-sm active:cursor-grabbing dark:border-slate-800 dark:bg-slate-800 sm:h-28 sm:w-28"
+                                    className="relative h-24 w-24 shrink-0 cursor-grab touch-none overflow-hidden rounded-full border-[3px] border-[var(--theme-border)] bg-[var(--theme-surface)] shadow-[2px_2px_0px_var(--theme-shadow)] active:cursor-grabbing sm:h-28 sm:w-28"
                                   >
                                     {/* eslint-disable-next-line @next/next/no-img-element */}
                                     <img
@@ -2589,16 +2800,16 @@ export default function FlashcardsApp() {
                                       className="pointer-events-none h-full w-full select-none object-cover"
                                     />
                                   </div>
-                                  <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                                  <span className="text-[11px] text-[var(--theme-muted)]">
                                     Arraste a foto
                                   </span>
                                 </div>
 
                                 <div className="w-full flex-1 space-y-2.5">
                                   <div>
-                                    <div className="mb-1 flex items-center justify-between text-[11px] font-medium text-slate-600 dark:text-slate-400">
+                                    <div className="mb-1 flex items-center justify-between text-[11px] font-medium text-[var(--theme-muted)]">
                                       <label htmlFor="avatar-zoom-range">Zoom</label>
-                                      <span className="tabular-nums font-semibold">
+                                      <span className="tabular-nums font-bold text-[var(--theme-ink)]">
                                         {Math.round(draftAvatarCrop.zoom * 100)}%
                                       </span>
                                     </div>
@@ -2612,7 +2823,7 @@ export default function FlashcardsApp() {
                                             zoom: Math.max(1, Number((prev.zoom - 0.1).toFixed(2))),
                                           }))
                                         }
-                                        className="inline-flex min-h-[34px] min-w-[34px] items-center justify-center rounded-md border border-slate-300 bg-white text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                                        className="inline-flex min-h-[34px] min-w-[34px] items-center justify-center rounded-md border-2 border-[var(--theme-border)] bg-[var(--theme-surface)] text-[var(--theme-ink)] hover:bg-[#FFD23F]/40 dark:hover:bg-[#FFD23F]/25"
                                       >
                                         <ZoomOut className="h-3.5 w-3.5" />
                                       </button>
@@ -2629,7 +2840,7 @@ export default function FlashcardsApp() {
                                             zoom: Number(e.target.value),
                                           }))
                                         }
-                                        className="h-2 w-full cursor-pointer accent-blue-600"
+                                        className="h-2 w-full cursor-pointer accent-[#FF4F81]"
                                       />
                                       <button
                                         type="button"
@@ -2640,7 +2851,7 @@ export default function FlashcardsApp() {
                                             zoom: Math.min(2.8, Number((prev.zoom + 0.1).toFixed(2))),
                                           }))
                                         }
-                                        className="inline-flex min-h-[34px] min-w-[34px] items-center justify-center rounded-md border border-slate-300 bg-white text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                                        className="inline-flex min-h-[34px] min-w-[34px] items-center justify-center rounded-md border-2 border-[var(--theme-border)] bg-[var(--theme-surface)] text-[var(--theme-ink)] hover:bg-[#FFD23F]/40 dark:hover:bg-[#FFD23F]/25"
                                       >
                                         <ZoomIn className="h-3.5 w-3.5" />
                                       </button>
@@ -2649,9 +2860,9 @@ export default function FlashcardsApp() {
 
                                   <div className="grid grid-cols-2 gap-2">
                                     <div>
-                                      <div className="mb-1 flex items-center justify-between text-[11px] font-medium text-slate-600 dark:text-slate-400">
+                                      <div className="mb-1 flex items-center justify-between text-[11px] font-medium text-[var(--theme-muted)]">
                                         <label htmlFor="avatar-x-range">Lados</label>
-                                        <span className="tabular-nums">{draftAvatarCrop.x}%</span>
+                                        <span className="tabular-nums font-bold text-[var(--theme-ink)]">{draftAvatarCrop.x}%</span>
                                       </div>
                                       <input
                                         id="avatar-x-range"
@@ -2666,14 +2877,14 @@ export default function FlashcardsApp() {
                                             x: Number(e.target.value),
                                           }))
                                         }
-                                        className="h-2 w-full cursor-pointer accent-blue-600"
+                                        className="h-2 w-full cursor-pointer accent-[#FF4F81]"
                                       />
                                     </div>
 
                                     <div>
-                                      <div className="mb-1 flex items-center justify-between text-[11px] font-medium text-slate-600 dark:text-slate-400">
+                                      <div className="mb-1 flex items-center justify-between text-[11px] font-medium text-[var(--theme-muted)]">
                                         <label htmlFor="avatar-y-range">Altura</label>
-                                        <span className="tabular-nums">{draftAvatarCrop.y}%</span>
+                                        <span className="tabular-nums font-bold text-[var(--theme-ink)]">{draftAvatarCrop.y}%</span>
                                       </div>
                                       <input
                                         id="avatar-y-range"
@@ -2688,7 +2899,7 @@ export default function FlashcardsApp() {
                                             y: Number(e.target.value),
                                           }))
                                         }
-                                        className="h-2 w-full cursor-pointer accent-blue-600"
+                                        className="h-2 w-full cursor-pointer accent-[#FF4F81]"
                                       />
                                     </div>
                                   </div>
@@ -2702,7 +2913,7 @@ export default function FlashcardsApp() {
                       {/* Banner */}
                       <div className="flex flex-col gap-3">
                         <div>
-                          <span className="mb-1.5 block text-xs font-semibold">Cor ou tema do banner</span>
+                          <span className="mb-1.5 block text-xs font-bold text-[var(--theme-ink)]">Cor ou tema do banner</span>
                           <div className="grid grid-cols-3 gap-1.5">
                             {BANNER_PRESETS.map((preset) => {
                               const selected = draftBannerPreset === preset.id;
@@ -2715,9 +2926,9 @@ export default function FlashcardsApp() {
                                     setDraftBannerPreset(preset.id);
                                     setDraftBannerUrl("");
                                   }}
-                                  className={`flex min-h-[38px] items-center justify-center rounded-lg px-2 py-1 text-[11px] font-semibold text-white transition-all ${preset.className} ${
+                                  className={`flex min-h-[38px] items-center justify-center rounded-lg border-2 border-[var(--theme-border)] px-2 py-1 text-[11px] font-bold text-white transition-all ${preset.className} ${
                                     selected && !draftBannerUrl
-                                      ? "ring-2 ring-blue-600 ring-offset-2 dark:ring-offset-slate-900"
+                                      ? "ring-2 ring-[#FFD23F] ring-offset-2 ring-offset-[var(--theme-surface)]"
                                       : "opacity-85 hover:opacity-100"
                                   }`}
                                 >
@@ -2729,12 +2940,12 @@ export default function FlashcardsApp() {
                         </div>
 
                         <div>
-                          <span className="mb-1 block text-xs font-semibold">Imagem personalizada no banner</span>
+                          <span className="mb-1 block text-xs font-bold text-[var(--theme-ink)]">Imagem personalizada no banner</span>
                           <div className="flex flex-wrap gap-2">
                             <button
                               type="button"
                               onClick={() => bannerFileInputRef.current?.click()}
-                              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-300 bg-slate-100 px-3 py-1.5 text-xs font-semibold hover:bg-slate-200 dark:border-slate-700 dark:bg-slate-800 dark:hover:bg-slate-700"
+                              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border-2 border-[var(--theme-border)] bg-[var(--theme-surface-alt)] px-3 py-1.5 text-xs font-bold text-[var(--theme-ink)] hover:bg-[#FFD23F]/40 dark:hover:bg-[#FFD23F]/25"
                             >
                               <ImagePlus className="h-3.5 w-3.5" />
                               <span>Enviar imagem</span>
@@ -2743,7 +2954,7 @@ export default function FlashcardsApp() {
                               <button
                                 type="button"
                                 onClick={() => setDraftBannerUrl("")}
-                                className="inline-flex min-h-[40px] items-center gap-1 rounded-lg bg-red-50 px-3 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-100 dark:bg-red-950/60 dark:text-red-300"
+                                className="inline-flex min-h-[40px] items-center gap-1 rounded-lg border-2 border-[var(--theme-border)] bg-[#FF4F81]/20 px-3 py-1.5 text-xs font-bold text-[var(--theme-ink)] hover:bg-[#FF4F81] hover:text-[#1B1340]"
                               >
                                 <Trash2 className="h-3.5 w-3.5" />
                                 <span>Usar cor</span>
@@ -2767,7 +2978,7 @@ export default function FlashcardsApp() {
                                 : "Ou cole o link (URL) da imagem de banner"
                             }
                             aria-label="Link da imagem do banner"
-                            className="mt-2 min-h-[40px] w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-1.5 text-xs text-slate-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                            className="mt-2 min-h-[40px] w-full rounded-lg border-2 border-[var(--theme-border)] bg-[var(--theme-surface-alt)] px-3 py-1.5 text-xs text-[var(--theme-ink)] focus:bg-[var(--theme-surface)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--theme-border)]"
                           />
                         </div>
                       </div>
@@ -2776,7 +2987,7 @@ export default function FlashcardsApp() {
                     {profileAlert && (
                       <div
                         role="status"
-                        className="mt-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-700 dark:border-red-900/50 dark:bg-red-950/50 dark:text-red-300"
+                        className="mt-3 rounded-lg border-2 border-[var(--theme-border)] bg-[#FF4F81]/25 px-3 py-2 text-xs font-semibold text-[var(--theme-ink)]"
                       >
                         {profileAlert.message}
                       </div>
@@ -2786,13 +2997,13 @@ export default function FlashcardsApp() {
                       <button
                         type="button"
                         onClick={() => setIsEditingProfile(false)}
-                        className="inline-flex min-h-[40px] items-center justify-center rounded-lg border border-slate-300 bg-white px-4 py-1.5 text-xs font-semibold hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:hover:bg-slate-800"
+                        className="inline-flex min-h-[40px] items-center justify-center rounded-lg border-2 border-[var(--theme-border)] bg-[var(--theme-surface)] px-4 py-1.5 text-xs font-bold text-[var(--theme-ink)] hover:bg-[var(--theme-surface-alt)]"
                       >
                         Cancelar
                       </button>
                       <button
                         type="submit"
-                        className="inline-flex min-h-[40px] items-center justify-center rounded-lg bg-blue-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-blue-700"
+                        className="inline-flex min-h-[40px] items-center justify-center rounded-lg border-2 border-[#1B1340] bg-[#FF4F81] px-4 py-1.5 text-xs font-bold text-[#1B1340] shadow-[2px_2px_0px_var(--theme-shadow)] hover:bg-[#FF3A73]"
                       >
                         Salvar personalização
                       </button>
@@ -2803,22 +3014,22 @@ export default function FlashcardsApp() {
             </section>
 
             {/* Cartões em Estudo */}
-            <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900 sm:p-6">
+            <section className="rounded-xl border-2 border-[var(--theme-border)] bg-[var(--theme-surface)] p-4 shadow-[4px_4px_0px_var(--theme-shadow)] sm:p-6">
               <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-2">
-                  <h2 className="text-lg font-bold">Modo de estudo</h2>
+                  <h2 className="text-lg font-bold text-[var(--theme-ink)]">Modo de estudo</h2>
                   {currentCard && (
                     <>
-                      <span aria-hidden="true" className="text-slate-400">·</span>
+                      <span aria-hidden="true" className="text-[var(--theme-muted)]">·</span>
                       <span
-                        className={`text-xs font-bold ${
+                        className={`rounded border border-[var(--theme-border)]/45 px-1.5 py-0.5 text-xs font-bold text-[var(--theme-ink)] ${
                           currentCard.srs?.level === "dificil"
-                            ? "text-red-600 dark:text-red-400"
+                            ? "bg-[#FF4F81]/30"
                             : currentCard.srs?.level === "bom"
-                              ? "text-blue-600 dark:text-blue-400"
+                              ? "bg-[#FFD23F]/50 dark:bg-[#FFD23F]/25"
                               : currentCard.srs?.level === "otimo"
-                                ? "text-emerald-600 dark:text-emerald-400"
-                                : "text-slate-600 dark:text-slate-400"
+                                ? "bg-[#2FD58F]/45 dark:bg-[#2FD58F]/25"
+                                : "bg-[var(--theme-surface-alt)]"
                         }`}
                       >
                         Nível: {getLevelBadgeMeta(currentCard.srs?.level ?? "novo").label}
@@ -2826,7 +3037,7 @@ export default function FlashcardsApp() {
                     </>
                   )}
                 </div>
-                <span className="text-xs font-semibold tabular-nums text-slate-600 dark:text-slate-400 sm:text-sm">
+                <span className="text-xs font-bold tabular-nums text-[var(--theme-muted)] sm:text-sm">
                   {activeQueueIds.length > 0
                     ? `Cartão ${safeStudyIndex + 1} de ${activeQueueIds.length}`
                     : `0 pendentes de ${cards.length}`}
@@ -2836,19 +3047,19 @@ export default function FlashcardsApp() {
               {cards.length > 0 && (
                 <div className="mb-3 flex flex-col gap-2">
                   {decks.length > 1 && (
-                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 dark:border-slate-800 dark:bg-slate-950">
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border-2 border-[var(--theme-border)] bg-[var(--theme-surface-alt)] px-3 py-2">
                       <label
                         htmlFor="study-deck-filter"
-                        className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-300"
+                        className="inline-flex items-center gap-1.5 text-xs font-bold text-[var(--theme-ink)]"
                       >
-                        <Folder className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
+                        <Folder className="h-3.5 w-3.5 text-[#FF4F81]" />
                         <span>Estudar arquivo:</span>
                       </label>
                       <select
                         id="study-deck-filter"
                         value={safeStudyDeckFilter}
                         onChange={(e) => initStudySession(studyFilter, cards, e.target.value)}
-                        className="min-h-[36px] rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                        className="min-h-[36px] rounded-md border-2 border-[var(--theme-border)] bg-[var(--theme-surface)] px-2.5 py-1 text-xs font-bold text-[var(--theme-ink)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--theme-border)]"
                       >
                         <option value="all">Todos os arquivos ({cards.length})</option>
                         {decks.map((deck) => {
@@ -2868,16 +3079,16 @@ export default function FlashcardsApp() {
                   <div
                     role="group"
                     aria-label="Filtrar estudo por nível"
-                    className="grid grid-cols-3 gap-1 rounded-lg border border-slate-200 bg-slate-100 p-1 dark:border-slate-700 dark:bg-slate-950"
+                    className="grid grid-cols-3 gap-1 rounded-lg border-2 border-[var(--theme-border)] bg-[var(--theme-surface-alt)] p-1"
                   >
                     <button
                       type="button"
                       aria-pressed={studyFilter === "due"}
                       onClick={() => initStudySession("due")}
-                      className={`min-h-[40px] truncate rounded-md px-1.5 py-1.5 text-[11px] font-semibold whitespace-nowrap transition-colors sm:px-3 sm:text-xs ${
+                      className={`min-h-[40px] truncate rounded-md px-1.5 py-1.5 text-[11px] font-bold whitespace-nowrap transition-colors sm:px-3 sm:text-xs ${
                         studyFilter === "due"
-                          ? "bg-white text-slate-900 shadow-sm dark:bg-slate-800 dark:text-slate-100"
-                          : "text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100"
+                          ? "border border-[#1B1340] bg-[#FFD23F] text-[#1B1340] shadow-[1px_1px_0px_var(--theme-shadow)]"
+                          : "text-[var(--theme-muted)] hover:text-[var(--theme-ink)]"
                       }`}
                     >
                       Pendentes ({dueCount})
@@ -2886,10 +3097,10 @@ export default function FlashcardsApp() {
                       type="button"
                       aria-pressed={studyFilter === "dificil"}
                       onClick={() => initStudySession("dificil")}
-                      className={`min-h-[40px] truncate rounded-md px-1.5 py-1.5 text-[11px] font-semibold whitespace-nowrap transition-colors sm:px-3 sm:text-xs ${
+                      className={`min-h-[40px] truncate rounded-md px-1.5 py-1.5 text-[11px] font-bold whitespace-nowrap transition-colors sm:px-3 sm:text-xs ${
                         studyFilter === "dificil"
-                          ? "bg-white text-slate-900 shadow-sm dark:bg-slate-800 dark:text-slate-100"
-                          : "text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100"
+                          ? "border border-[#1B1340] bg-[#FFD23F] text-[#1B1340] shadow-[1px_1px_0px_var(--theme-shadow)]"
+                          : "text-[var(--theme-muted)] hover:text-[var(--theme-ink)]"
                       }`}
                     >
                       Só Difíceis ({hardCount})
@@ -2898,10 +3109,10 @@ export default function FlashcardsApp() {
                       type="button"
                       aria-pressed={studyFilter === "all"}
                       onClick={() => initStudySession("all")}
-                      className={`min-h-[40px] truncate rounded-md px-1.5 py-1.5 text-[11px] font-semibold whitespace-nowrap transition-colors sm:px-3 sm:text-xs ${
+                      className={`min-h-[40px] truncate rounded-md px-1.5 py-1.5 text-[11px] font-bold whitespace-nowrap transition-colors sm:px-3 sm:text-xs ${
                         studyFilter === "all"
-                          ? "bg-white text-slate-900 shadow-sm dark:bg-slate-800 dark:text-slate-100"
-                          : "text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100"
+                          ? "border border-[#1B1340] bg-[#FFD23F] text-[#1B1340] shadow-[1px_1px_0px_var(--theme-shadow)]"
+                          : "text-[var(--theme-muted)] hover:text-[var(--theme-ink)]"
                       }`}
                     >
                       Todos ({studyDeckCards.length})
@@ -2911,19 +3122,19 @@ export default function FlashcardsApp() {
               )}
 
               {cards.length > 0 && (
-                <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs dark:border-slate-800 dark:bg-slate-950">
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border-2 border-[var(--theme-border)] bg-[var(--theme-surface-alt)] px-3 py-2 text-xs">
                   {!isOnline ? (
-                    <span className="inline-flex items-center gap-1.5 font-medium text-amber-700 dark:text-amber-300">
-                      <WifiOff className="h-3.5 w-3.5 shrink-0" />
+                    <span className="inline-flex items-center gap-1.5 font-bold text-[var(--theme-ink)]">
+                      <WifiOff className="h-3.5 w-3.5 shrink-0 text-[#FF4F81]" />
                       <span>Estudo offline ativo — níveis, XP e cartões salvos no aparelho.</span>
                     </span>
                   ) : (
                     <>
-                      <span className="inline-flex items-center gap-1.5 text-slate-600 dark:text-slate-400">
+                      <span className="inline-flex items-center gap-1.5 text-[var(--theme-muted)]">
                         {offlineCacheStatus === "ready" ? (
-                          <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                          <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[#2FD58F]" />
                         ) : (
-                          <Wifi className="h-3.5 w-3.5 shrink-0 text-blue-600 dark:text-blue-400" />
+                          <Wifi className="h-3.5 w-3.5 shrink-0 text-[#FF4F81]" />
                         )}
                         <span>
                           {offlineCacheStatus === "caching"
@@ -2941,7 +3152,7 @@ export default function FlashcardsApp() {
                         type="button"
                         disabled={offlineCacheStatus === "caching"}
                         onClick={() => void handleCacheDeckOffline(cards, profile)}
-                        className="inline-flex min-h-[32px] items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+                        className="inline-flex min-h-[32px] items-center gap-1 rounded-md border-2 border-[var(--theme-border)] bg-[var(--theme-surface)] px-2.5 py-1 text-[11px] font-bold text-[var(--theme-ink)] hover:bg-[#FFD23F] hover:text-[#1B1340] disabled:opacity-60"
                       >
                         <Download className="h-3 w-3 shrink-0" />
                         <span>
@@ -2961,14 +3172,14 @@ export default function FlashcardsApp() {
                 <div
                   role="status"
                   aria-live="polite"
-                  className="mb-3 rounded-lg border border-blue-200 bg-blue-50 px-3.5 py-2 text-xs font-medium text-blue-700 dark:border-blue-900/50 dark:bg-blue-950/50 dark:text-blue-300"
+                  className="mb-3 rounded-lg border-2 border-[var(--theme-border)] bg-[#FFD23F]/45 dark:bg-[#FFD23F]/22 px-3.5 py-2 text-xs font-bold text-[var(--theme-ink)]"
                 >
                   {studyNotice}
                 </div>
               )}
 
               {cards.length === 0 ? (
-                <div className="py-10 text-center text-slate-600 dark:text-slate-400">
+                <div className="py-10 text-center text-[var(--theme-muted)]">
                   <p className="mb-4">Você ainda não tem cartões salvos para estudar.</p>
                   <button
                     type="button"
@@ -2976,48 +3187,48 @@ export default function FlashcardsApp() {
                       setActiveTab("create");
                       window.setTimeout(() => wordInputRef.current?.focus(), 0);
                     }}
-                    className="inline-flex min-h-[44px] items-center justify-center rounded-lg bg-blue-600 px-5 py-2 text-sm font-semibold text-white hover:bg-blue-700"
+                    className="inline-flex min-h-[44px] items-center justify-center rounded-lg border-2 border-[#1B1340] bg-[#FF4F81] px-5 py-2 text-sm font-bold text-[#1B1340] shadow-[3px_3px_0px_var(--theme-shadow)] hover:bg-[#FF3A73]"
                   >
                     Criar primeiro cartão
                   </button>
                 </div>
               ) : !currentCard ? (
-                <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-8 text-center dark:border-slate-800 dark:bg-slate-950 sm:px-6 sm:py-10">
-                  <CheckCircle2 className="mx-auto mb-3 h-10 w-10 text-emerald-600 dark:text-emerald-400" />
-                  <h3 className="text-lg font-bold">
+                <div className="rounded-xl border-2 border-[var(--theme-border)] bg-[var(--theme-surface-alt)] px-4 py-8 text-center sm:px-6 sm:py-10">
+                  <CheckCircle2 className="mx-auto mb-3 h-10 w-10 text-[#2FD58F]" />
+                  <h3 className="text-lg font-bold text-[var(--theme-ink)]">
                     {studyFilter === "dificil"
                       ? "Nenhum cartão marcado como Difícil no momento!"
                       : "Sessão concluída!"}
                   </h3>
-                  <p className="mt-1.5 text-sm text-slate-600 dark:text-slate-400">
+                  <p className="mt-1.5 text-sm text-[var(--theme-muted)]">
                     {studyFilter === "dificil"
                       ? "Os cartões que você marcar como Difícil aparecerão aqui para revisão frequente."
                       : "Você revisou todos os cartões pendentes. Cartões marcados como Bom ou Ótimo voltam conforme o intervalo."}
                   </p>
 
                   <div className="mx-auto mt-4 grid max-w-md grid-cols-2 gap-2 text-xs sm:grid-cols-4">
-                    <div className="rounded-lg border border-slate-200 bg-white p-2 dark:border-slate-800 dark:bg-slate-900">
-                      <div className="font-bold tabular-nums text-slate-800 dark:text-slate-200">{newCount}</div>
-                      <div className="text-slate-500">Novos</div>
+                    <div className="rounded-lg border-2 border-[var(--theme-border)] bg-[var(--theme-surface)] p-2">
+                      <div className="font-bold tabular-nums text-[var(--theme-ink)]">{newCount}</div>
+                      <div className="text-[var(--theme-muted)]">Novos</div>
                     </div>
-                    <div className="rounded-lg border border-red-200 bg-red-50 p-2 dark:border-red-900/40 dark:bg-red-950/30">
-                      <div className="font-bold tabular-nums text-red-700 dark:text-red-300">{hardCount}</div>
-                      <div className="text-red-600/80 dark:text-red-400/80">Difícil</div>
+                    <div className="rounded-lg border-2 border-[var(--theme-border)] bg-[#FF4F81]/25 p-2">
+                      <div className="font-bold tabular-nums text-[var(--theme-ink)]">{hardCount}</div>
+                      <div className="font-medium text-[var(--theme-ink)]">Difícil</div>
                     </div>
-                    <div className="rounded-lg border border-blue-200 bg-blue-50 p-2 dark:border-blue-900/40 dark:bg-blue-950/30">
-                      <div className="font-bold tabular-nums text-blue-700 dark:text-blue-300">{goodCount}</div>
-                      <div className="text-blue-600/80 dark:text-blue-400/80">Bom</div>
+                    <div className="rounded-lg border-2 border-[var(--theme-border)] bg-[#FFD23F]/45 dark:bg-[#FFD23F]/22 p-2">
+                      <div className="font-bold tabular-nums text-[var(--theme-ink)]">{goodCount}</div>
+                      <div className="font-medium text-[var(--theme-ink)]">Bom</div>
                     </div>
-                    <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-2 dark:border-emerald-900/40 dark:bg-emerald-950/30">
-                      <div className="font-bold tabular-nums text-emerald-700 dark:text-emerald-300">{greatCount}</div>
-                      <div className="text-emerald-600/80 dark:text-emerald-400/80">Ótimo</div>
+                    <div className="rounded-lg border-2 border-[var(--theme-border)] bg-[#2FD58F]/40 dark:bg-[#2FD58F]/22 p-2">
+                      <div className="font-bold tabular-nums text-[var(--theme-ink)]">{greatCount}</div>
+                      <div className="font-medium text-[var(--theme-ink)]">Ótimo</div>
                     </div>
                   </div>
 
                   <button
                     type="button"
                     onClick={() => initStudySession("all")}
-                    className="mt-5 inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg bg-blue-600 px-5 py-2 text-sm font-semibold text-white hover:bg-blue-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
+                    className="mt-5 inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg border-2 border-[#1B1340] bg-[#FF4F81] px-5 py-2 text-sm font-bold text-[#1B1340] shadow-[3px_3px_0px_var(--theme-shadow)] hover:bg-[#FF3A73] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--theme-border)]"
                   >
                     <RefreshCw className="h-4 w-4" />
                     <span>Estudar todos os cartões novamente</span>
@@ -3030,17 +3241,24 @@ export default function FlashcardsApp() {
                     onClick={() => setIsFlipped((prev) => !prev)}
                     aria-live="polite"
                     aria-label="Cartão de estudo. Clique ou pressione Enter para virar."
-                    className="flex min-h-[250px] w-full cursor-pointer flex-col items-center justify-center gap-4 rounded-xl border border-slate-200 bg-slate-50 p-4 text-center transition-colors hover:border-blue-500 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 dark:border-slate-800 dark:bg-slate-950 sm:min-h-[340px] sm:p-8"
+                    className={`flex min-h-[250px] w-full cursor-pointer flex-col items-center justify-center gap-4 rounded-xl border-2 border-[#1B1340] p-4 text-center text-[#1B1340] shadow-[5px_5px_0px_var(--theme-shadow)] transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--theme-border)] sm:min-h-[340px] sm:p-8 ${
+                      isFlipped
+                        ? "bg-[#2FD58F]"
+                        : "bg-[#FFD23F]"
+                    }`}
                   >
+                    <span className="text-xs font-bold tracking-wide text-[#1B1340]/80 uppercase">
+                      {isFlipped ? "Verso do cartão" : "Frente do cartão"}
+                    </span>
                     {isTextCard(currentCard) ? (
                       <>
-                        <p className="w-full max-w-[540px] whitespace-pre-wrap break-words text-xl font-bold tracking-tight sm:text-3xl">
+                        <p className="w-full max-w-[540px] whitespace-pre-wrap break-words text-xl font-bold tracking-tight text-[#1B1340] sm:text-3xl">
                           {currentCard.frontText || currentCard.word}
                         </p>
 
                         {isFlipped && (
-                          <div className="w-full max-w-[540px] border-t border-slate-200 pt-4 dark:border-slate-800">
-                            <p className="whitespace-pre-wrap break-words text-base text-slate-700 dark:text-slate-300 sm:text-xl">
+                          <div className="w-full max-w-[540px] border-t-2 border-[#1B1340]/25 pt-4">
+                            <p className="whitespace-pre-wrap break-words text-base font-semibold text-[#1B1340] sm:text-xl">
                               {currentCard.backText || currentCard.translation}
                             </p>
                           </div>
@@ -3048,7 +3266,7 @@ export default function FlashcardsApp() {
                       </>
                     ) : (
                       <>
-                        <div className="aspect-[4/3] w-full max-w-[460px] overflow-hidden rounded-lg bg-slate-200 dark:bg-slate-800 lg:max-w-[520px]">
+                        <div className="aspect-[4/3] w-full max-w-[460px] overflow-hidden rounded-lg border-2 border-[#1B1340] bg-[var(--theme-surface)] shadow-[3px_3px_0px_#1B1340] lg:max-w-[520px]">
                           {currentCard.imageUrl && failedStudyImageUrl !== currentCard.imageUrl ? (
                             /* eslint-disable-next-line @next/next/no-img-element */
                             <img
@@ -3059,7 +3277,7 @@ export default function FlashcardsApp() {
                               className="h-full w-full object-cover"
                             />
                           ) : (
-                            <div className="flex h-full w-full flex-col items-center justify-center gap-2 p-4 text-center text-slate-500 dark:text-slate-400">
+                            <div className="flex h-full w-full flex-col items-center justify-center gap-2 p-4 text-center text-[var(--theme-muted)]">
                               <WifiOff className="h-7 w-7" />
                               <p className="text-xs font-medium sm:text-sm">
                                 Imagem indisponível offline. Toque em &quot;Virar&quot; para ver a palavra.
@@ -3069,12 +3287,12 @@ export default function FlashcardsApp() {
                         </div>
 
                         {isFlipped && (
-                          <div className="w-full max-w-[520px] border-t border-slate-200 pt-3 dark:border-slate-800">
-                            <p className="break-words text-2xl font-bold tracking-tight sm:text-3xl">
+                          <div className="w-full max-w-[520px] border-t-2 border-[#1B1340]/25 pt-3">
+                            <p className="break-words text-2xl font-bold tracking-tight text-[#1B1340] sm:text-3xl">
                               {currentCard.word}
                             </p>
                             {currentCard.translation && (
-                              <p className="mt-1 break-words text-base text-slate-600 dark:text-slate-400 sm:text-lg">
+                              <p className="mt-1 break-words text-base font-semibold text-[#1B1340]/85 sm:text-lg">
                                 {currentCard.translation}
                               </p>
                             )}
@@ -3097,19 +3315,19 @@ export default function FlashcardsApp() {
                             setStudyError(msg)
                           );
                         }}
-                        className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg border border-blue-200 bg-blue-50 px-4 py-2 text-sm font-semibold text-blue-700 transition-colors hover:bg-blue-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 dark:border-blue-900/60 dark:bg-blue-950/60 dark:text-blue-300 dark:hover:bg-blue-900/60"
+                        className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg border-2 border-[#1B1340] bg-[#FFD23F] px-4 py-2 text-sm font-bold text-[#1B1340] shadow-[2px_2px_0px_var(--theme-shadow)] transition-colors hover:bg-[#F5C62E] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--theme-border)]"
                       >
                         <Volume2 className="h-4 w-4" />
                         <span>{isSpeaking ? "Falando..." : "Ouvir pronúncia"}</span>
                       </button>
                       {studyError && (
-                        <p className="text-xs text-red-600 dark:text-red-400">{studyError}</p>
+                        <p className="text-xs font-semibold text-[var(--theme-ink)]">{studyError}</p>
                       )}
                     </div>
                   )}
 
                   {!isTextCard(currentCard) && currentCard.authorName && (
-                    <p className="mt-2.5 text-center text-xs text-slate-600 dark:text-slate-400">
+                    <p className="mt-2.5 text-center text-xs text-[var(--theme-muted)]">
                       <Attribution
                         authorName={currentCard.authorName}
                         authorUrl={currentCard.authorUrl}
@@ -3119,18 +3337,18 @@ export default function FlashcardsApp() {
                   )}
 
                   {isFlipped ? (
-                    <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950">
-                      <p className="mb-2.5 text-center text-xs font-semibold text-slate-600 dark:text-slate-400">
+                    <div className="mt-4 rounded-xl border-2 border-[var(--theme-border)] bg-[var(--theme-surface-alt)] p-3">
+                      <p className="mb-2.5 text-center text-xs font-bold text-[var(--theme-ink)]">
                         Como foi este cartão? Escolha o nível para definir quando ele volta:
                       </p>
                       <div className="grid grid-cols-3 gap-1.5 sm:gap-2.5">
                         <button
                           type="button"
                           onClick={() => handleRateCard("dificil")}
-                          className="flex min-h-[54px] flex-col items-center justify-center rounded-lg border border-red-200 bg-red-50 px-1.5 py-2 text-red-700 transition-colors hover:bg-red-600 hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-600 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300 dark:hover:bg-red-600 dark:hover:text-white sm:px-3"
+                          className="flex min-h-[54px] flex-col items-center justify-center rounded-lg border-2 border-[var(--theme-border)] bg-[#FF4F81]/25 px-1.5 py-2 text-[var(--theme-ink)] shadow-[2px_2px_0px_var(--theme-shadow)] transition-colors hover:bg-[#FF4F81] hover:text-[#1B1340] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--theme-border)] sm:px-3"
                         >
                           <span className="text-xs font-bold sm:text-sm">Difícil</span>
-                          <span className="text-[10px] opacity-85 sm:text-[11px]">
+                          <span className="text-[10px] font-semibold opacity-90 sm:text-[11px]">
                             {previewNextInterval(currentCard.srs, "dificil")}
                           </span>
                         </button>
@@ -3138,10 +3356,10 @@ export default function FlashcardsApp() {
                         <button
                           type="button"
                           onClick={() => handleRateCard("bom")}
-                          className="flex min-h-[54px] flex-col items-center justify-center rounded-lg border border-blue-200 bg-blue-50 px-1.5 py-2 text-blue-700 transition-colors hover:bg-blue-600 hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 dark:border-blue-900/60 dark:bg-blue-950/50 dark:text-blue-300 dark:hover:bg-blue-600 dark:hover:text-white sm:px-3"
+                          className="flex min-h-[54px] flex-col items-center justify-center rounded-lg border-2 border-[var(--theme-border)] bg-[#FFD23F]/45 dark:bg-[#FFD23F]/22 px-1.5 py-2 text-[var(--theme-ink)] shadow-[2px_2px_0px_var(--theme-shadow)] transition-colors hover:bg-[#FFD23F] hover:text-[#1B1340] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--theme-border)] sm:px-3"
                         >
                           <span className="text-xs font-bold sm:text-sm">Bom</span>
-                          <span className="text-[10px] opacity-85 sm:text-[11px]">
+                          <span className="text-[10px] font-semibold opacity-90 sm:text-[11px]">
                             {previewNextInterval(currentCard.srs, "bom")}
                           </span>
                         </button>
@@ -3149,17 +3367,17 @@ export default function FlashcardsApp() {
                         <button
                           type="button"
                           onClick={() => handleRateCard("otimo")}
-                          className="flex min-h-[54px] flex-col items-center justify-center rounded-lg border border-emerald-200 bg-emerald-50 px-1.5 py-2 text-emerald-700 transition-colors hover:bg-emerald-600 hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-600 dark:border-emerald-900/60 dark:bg-emerald-950/50 dark:text-emerald-300 dark:hover:bg-emerald-600 dark:hover:text-white sm:px-3"
+                          className="flex min-h-[54px] flex-col items-center justify-center rounded-lg border-2 border-[var(--theme-border)] bg-[#2FD58F]/35 dark:bg-[#2FD58F]/22 px-1.5 py-2 text-[var(--theme-ink)] shadow-[2px_2px_0px_var(--theme-shadow)] transition-colors hover:bg-[#2FD58F] hover:text-[#1B1340] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--theme-border)] sm:px-3"
                         >
                           <span className="text-xs font-bold sm:text-sm">Ótimo</span>
-                          <span className="text-[10px] opacity-90 sm:text-[11px]">
+                          <span className="text-[10px] font-semibold opacity-95 sm:text-[11px]">
                             {previewNextInterval(currentCard.srs, "otimo")} · +{XP_PER_OTIMO} XP
                           </span>
                         </button>
                       </div>
                     </div>
                   ) : (
-                    <p className="mt-2 text-center text-xs text-slate-500 dark:text-slate-400">
+                    <p className="mt-2.5 text-center text-xs font-medium text-[var(--theme-muted)]">
                       {isTextCard(currentCard)
                         ? 'Clique no cartão ou use "Virar" para ver a resposta e escolher o nível.'
                         : 'Clique no cartão ou use "Virar" para ver a palavra e escolher o nível.'}
@@ -3177,7 +3395,7 @@ export default function FlashcardsApp() {
                         setStudyIndex((i) => Math.max(0, i - 1));
                         setIsFlipped(false);
                       }}
-                      className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-slate-100 px-3 py-2 text-sm font-semibold text-slate-800 hover:bg-slate-200 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700"
+                      className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border-2 border-[var(--theme-border)] bg-[var(--theme-surface)] px-3 py-2 text-sm font-bold text-[var(--theme-ink)] shadow-[2px_2px_0px_var(--theme-shadow)] hover:bg-[var(--theme-surface-alt)] disabled:cursor-not-allowed disabled:opacity-50"
                     >
                       <ChevronLeft className="h-4 w-4" />
                       <span>Anterior</span>
@@ -3190,7 +3408,7 @@ export default function FlashcardsApp() {
                         setStudyError(null);
                         setIsFlipped((prev) => !prev);
                       }}
-                      className="col-span-2 -order-1 inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700 sm:col-span-1 sm:order-none"
+                      className="col-span-2 -order-1 inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg border-2 border-[#1B1340] bg-[#FF4F81] px-4 py-2 text-sm font-bold text-[#1B1340] shadow-[3px_3px_0px_var(--theme-shadow)] hover:bg-[#FF3A73] sm:col-span-1 sm:order-none"
                     >
                       <RotateCw className="h-4 w-4" />
                       <span>
@@ -3212,7 +3430,7 @@ export default function FlashcardsApp() {
                         setStudyIndex((i) => Math.min(activeQueueIds.length - 1, i + 1));
                         setIsFlipped(false);
                       }}
-                      className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-slate-100 px-3 py-2 text-sm font-semibold text-slate-800 hover:bg-slate-200 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700"
+                      className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border-2 border-[var(--theme-border)] bg-[var(--theme-surface)] px-3 py-2 text-sm font-bold text-[var(--theme-ink)] shadow-[2px_2px_0px_var(--theme-shadow)] hover:bg-[var(--theme-surface-alt)] disabled:cursor-not-allowed disabled:opacity-50"
                     >
                       <span>Próximo</span>
                       <ChevronRight className="h-4 w-4" />
@@ -3226,9 +3444,9 @@ export default function FlashcardsApp() {
 
         {/* Lista e Organização */}
         {activeTab === "list" && (
-          <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900 sm:p-6">
+          <section className="rounded-xl border-2 border-[var(--theme-border)] bg-[var(--theme-surface)] p-4 shadow-[4px_4px_0px_var(--theme-shadow)] sm:p-6">
             <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-              <h2 className="text-lg font-bold">Seus cartões</h2>
+              <h2 className="text-lg font-bold text-[var(--theme-ink)]">Seus cartões</h2>
 
               <button
                 type="button"
@@ -3238,10 +3456,10 @@ export default function FlashcardsApp() {
                   setSelectedCardIds([]);
                   setListAlert(null);
                 }}
-                className={`inline-flex min-h-[42px] items-center justify-center gap-2 rounded-lg border px-3.5 py-2 text-xs font-semibold transition-colors sm:text-sm ${
+                className={`inline-flex min-h-[42px] items-center justify-center gap-2 rounded-lg border-2 px-3.5 py-2 text-xs font-bold shadow-[2px_2px_0px_var(--theme-shadow)] transition-colors sm:text-sm ${
                   separationMode
-                    ? "border-blue-600 bg-blue-600 text-white hover:bg-blue-700"
-                    : "border-slate-300 bg-slate-100 text-slate-800 hover:bg-slate-200 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700"
+                    ? "border-[#1B1340] bg-[#FFD23F] text-[#1B1340] hover:bg-[#F5C62E]"
+                    : "border-[var(--theme-border)] bg-[var(--theme-surface-alt)] text-[var(--theme-ink)] hover:bg-[#FFD23F]/40 dark:hover:bg-[#FFD23F]/25"
                 }`}
               >
                 <Split className="h-4 w-4 shrink-0" />
@@ -3250,14 +3468,14 @@ export default function FlashcardsApp() {
             </div>
 
             {/* Barra de Arquivos / Baralhos Separados */}
-            <div className="mb-4 rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950">
+            <div className="mb-4 rounded-xl border-2 border-[var(--theme-border)] bg-[var(--theme-surface-alt)] p-3">
               <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
                 <div className="flex flex-wrap items-center gap-2">
                   <label
                     htmlFor="list-deck-filter"
-                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-300"
+                    className="inline-flex items-center gap-1.5 text-xs font-bold text-[var(--theme-ink)]"
                   >
-                    <Folder className="h-4 w-4 text-blue-600 dark:text-blue-400" />
+                    <Folder className="h-4 w-4 text-[#FF4F81]" />
                     <span>Arquivo exibido:</span>
                   </label>
                   <select
@@ -3268,7 +3486,7 @@ export default function FlashcardsApp() {
                       setIsRenamingListDeck(false);
                       setSelectedCardIds([]);
                     }}
-                    className="min-h-[38px] rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 sm:text-sm"
+                    className="min-h-[38px] rounded-lg border-2 border-[var(--theme-border)] bg-[var(--theme-surface)] px-2.5 py-1 text-xs font-bold text-[var(--theme-ink)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--theme-border)] sm:text-sm"
                   >
                     <option value="all">Todos os arquivos ({cards.length})</option>
                     {decks.map((deck) => {
@@ -3292,9 +3510,9 @@ export default function FlashcardsApp() {
                       setIsRenamingListDeck(false);
                       setNewListDeckName("");
                     }}
-                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border-2 border-[var(--theme-border)] bg-[var(--theme-surface)] px-3 py-1.5 text-xs font-bold text-[var(--theme-ink)] shadow-[2px_2px_0px_var(--theme-shadow)] hover:bg-[#FFD23F]/40 dark:hover:bg-[#FFD23F]/25"
                   >
-                    <FolderPlus className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
+                    <FolderPlus className="h-3.5 w-3.5 text-[#FF4F81]" />
                     <span>Novo arquivo</span>
                   </button>
 
@@ -3307,7 +3525,7 @@ export default function FlashcardsApp() {
                           setIsCreatingListDeck(false);
                           setRenameListDeckName(deckNameById.get(safeListDeckFilter) || "");
                         }}
-                        className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+                        className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border-2 border-[var(--theme-border)] bg-[var(--theme-surface)] px-3 py-1.5 text-xs font-bold text-[var(--theme-ink)] shadow-[2px_2px_0px_var(--theme-shadow)] hover:bg-[#FFD23F]/40 dark:hover:bg-[#FFD23F]/25"
                       >
                         <Pencil className="h-3.5 w-3.5" />
                         <span>Renomear</span>
@@ -3316,7 +3534,7 @@ export default function FlashcardsApp() {
                       <button
                         type="button"
                         onClick={handleDeleteActiveDeck}
-                        className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-red-50 px-3 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-600 hover:text-white dark:bg-red-950/60 dark:text-red-300 dark:hover:bg-red-600 dark:hover:text-white"
+                        className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border-2 border-[var(--theme-border)] bg-[#FF4F81]/20 px-3 py-1.5 text-xs font-bold text-[var(--theme-ink)] hover:bg-[#FF4F81] hover:text-[#1B1340]"
                       >
                         <Trash2 className="h-3.5 w-3.5" />
                         <span>Excluir arquivo</span>
@@ -3327,7 +3545,7 @@ export default function FlashcardsApp() {
               </div>
 
               {isCreatingListDeck && (
-                <div className="mt-3 flex flex-col gap-2 border-t border-slate-200 pt-3 dark:border-slate-800 sm:flex-row">
+                <div className="mt-3 flex flex-col gap-2 border-t border-[var(--theme-border)]/25 pt-3 sm:flex-row">
                   <input
                     type="text"
                     maxLength={40}
@@ -3344,7 +3562,7 @@ export default function FlashcardsApp() {
                     }}
                     placeholder="Nome do novo arquivo (ex.: Viagem, Aula 1)..."
                     aria-label="Nome do novo arquivo"
-                    className="min-h-[40px] flex-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-900 placeholder:text-slate-400 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                    className="min-h-[40px] flex-1 rounded-lg border-2 border-[var(--theme-border)] bg-[var(--theme-surface)] px-3 py-1.5 text-sm text-[var(--theme-ink)] placeholder:text-[var(--theme-muted)]/75 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--theme-border)]"
                   />
                   <div className="flex gap-2">
                     <button
@@ -3355,7 +3573,7 @@ export default function FlashcardsApp() {
                           separationMode ? "separation" : "list"
                         )
                       }
-                      className="inline-flex min-h-[40px] flex-1 items-center justify-center rounded-lg bg-blue-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-blue-700 sm:flex-initial"
+                      className="inline-flex min-h-[40px] flex-1 items-center justify-center rounded-lg border-2 border-[#1B1340] bg-[#FF4F81] px-3.5 py-1.5 text-xs font-bold text-[#1B1340] shadow-[2px_2px_0px_var(--theme-shadow)] hover:bg-[#FF3A73] sm:flex-initial"
                     >
                       Criar arquivo
                     </button>
@@ -3365,7 +3583,7 @@ export default function FlashcardsApp() {
                         setIsCreatingListDeck(false);
                         setNewListDeckName("");
                       }}
-                      className="inline-flex min-h-[40px] items-center justify-center rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:hover:bg-slate-800"
+                      className="inline-flex min-h-[40px] items-center justify-center rounded-lg border-2 border-[var(--theme-border)] bg-[var(--theme-surface)] px-3 py-1.5 text-xs font-bold text-[var(--theme-ink)] hover:bg-[var(--theme-surface-alt)]"
                     >
                       Cancelar
                     </button>
@@ -3374,7 +3592,7 @@ export default function FlashcardsApp() {
               )}
 
               {isRenamingListDeck && safeListDeckFilter !== "all" && safeListDeckFilter !== DEFAULT_DECK_ID && (
-                <div className="mt-3 flex flex-col gap-2 border-t border-slate-200 pt-3 dark:border-slate-800 sm:flex-row">
+                <div className="mt-3 flex flex-col gap-2 border-t border-[var(--theme-border)]/25 pt-3 sm:flex-row">
                   <input
                     type="text"
                     maxLength={40}
@@ -3388,20 +3606,20 @@ export default function FlashcardsApp() {
                     }}
                     placeholder="Novo nome do arquivo..."
                     aria-label="Novo nome do arquivo"
-                    className="min-h-[40px] flex-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                    className="min-h-[40px] flex-1 rounded-lg border-2 border-[var(--theme-border)] bg-[var(--theme-surface)] px-3 py-1.5 text-sm text-[var(--theme-ink)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--theme-border)]"
                   />
                   <div className="flex gap-2">
                     <button
                       type="button"
                       onClick={handleRenameActiveDeck}
-                      className="inline-flex min-h-[40px] flex-1 items-center justify-center rounded-lg bg-blue-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-blue-700 sm:flex-initial"
+                      className="inline-flex min-h-[40px] flex-1 items-center justify-center rounded-lg border-2 border-[#1B1340] bg-[#FF4F81] px-3.5 py-1.5 text-xs font-bold text-[#1B1340] shadow-[2px_2px_0px_var(--theme-shadow)] hover:bg-[#FF3A73] sm:flex-initial"
                     >
                       Salvar nome
                     </button>
                     <button
                       type="button"
                       onClick={() => setIsRenamingListDeck(false)}
-                      className="inline-flex min-h-[40px] items-center justify-center rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:hover:bg-slate-800"
+                      className="inline-flex min-h-[40px] items-center justify-center rounded-lg border-2 border-[var(--theme-border)] bg-[var(--theme-surface)] px-3 py-1.5 text-xs font-bold text-[var(--theme-ink)] hover:bg-[var(--theme-surface-alt)]"
                     >
                       Cancelar
                     </button>
@@ -3412,19 +3630,19 @@ export default function FlashcardsApp() {
 
             {/* Painel do Modo de Separação */}
             {separationMode && (
-              <div className="mb-4 rounded-xl border-2 border-blue-500/40 bg-blue-50/70 p-3.5 dark:border-blue-500/40 dark:bg-blue-950/30 sm:p-4">
+              <div className="mb-4 rounded-xl border-2 border-[var(--theme-border)] bg-[#FFD23F]/30 dark:bg-[#FFD23F]/18 p-3.5 shadow-[3px_3px_0px_var(--theme-shadow)] sm:p-4">
                 <div className="flex flex-col gap-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
-                      <h3 className="flex items-center gap-1.5 text-sm font-bold text-slate-900 dark:text-slate-100">
-                        <FolderInput className="h-4 w-4 text-blue-600 dark:text-blue-400" />
+                      <h3 className="flex items-center gap-1.5 text-sm font-bold text-[var(--theme-ink)]">
+                        <FolderInput className="h-4 w-4 text-[#FF4F81]" />
                         <span>Separar cartões por arquivo</span>
                       </h3>
-                      <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-400">
+                      <p className="mt-0.5 text-xs text-[var(--theme-muted)]">
                         Escolha para qual arquivo vão os cartões selecionados na lista abaixo.
                       </p>
                     </div>
-                    <span className="rounded-md bg-blue-600 px-2.5 py-1 text-xs font-bold tabular-nums text-white">
+                    <span className="rounded-md border border-[#1B1340] bg-[#FF4F81] px-2.5 py-1 text-xs font-bold tabular-nums text-[#1B1340]">
                       {selectedCardIds.length} selecionado(s)
                     </span>
                   </div>
@@ -3432,7 +3650,7 @@ export default function FlashcardsApp() {
                   <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
                     <label
                       htmlFor="separation-target-deck"
-                      className="text-xs font-semibold text-slate-700 dark:text-slate-200"
+                      className="text-xs font-bold text-[var(--theme-ink)]"
                     >
                       Enviar selecionados para:
                     </label>
@@ -3440,7 +3658,7 @@ export default function FlashcardsApp() {
                       id="separation-target-deck"
                       value={safeSeparationTargetDeckId}
                       onChange={(e) => setSeparationTargetDeckId(e.target.value)}
-                      className="min-h-[40px] flex-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 sm:text-sm"
+                      className="min-h-[40px] flex-1 rounded-lg border-2 border-[var(--theme-border)] bg-[var(--theme-surface)] px-3 py-1.5 text-xs font-bold text-[var(--theme-ink)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--theme-border)] sm:text-sm"
                     >
                       {decks.map((deck) => (
                         <option key={deck.id} value={deck.id}>
@@ -3452,7 +3670,7 @@ export default function FlashcardsApp() {
                       type="button"
                       disabled={selectedCardIds.length === 0}
                       onClick={handleMoveSelectedCards}
-                      className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50 sm:text-sm"
+                      className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg border-2 border-[#1B1340] bg-[#FF4F81] px-4 py-2 text-xs font-bold text-[#1B1340] shadow-[2px_2px_0px_var(--theme-shadow)] hover:bg-[#FF3A73] disabled:cursor-not-allowed disabled:opacity-50 sm:text-sm"
                     >
                       <FolderInput className="h-4 w-4 shrink-0" />
                       <span>
@@ -3466,16 +3684,16 @@ export default function FlashcardsApp() {
                       <button
                         type="button"
                         onClick={() => setSelectedCardIds(visibleListCards.map((c) => c.id))}
-                        className="inline-flex min-h-[34px] items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                        className="inline-flex min-h-[34px] items-center gap-1 rounded-md border-2 border-[var(--theme-border)] bg-[var(--theme-surface)] px-2.5 py-1 text-xs font-bold text-[var(--theme-ink)] hover:bg-[#FFD23F] hover:text-[#1B1340]"
                       >
-                        <CheckSquare className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
+                        <CheckSquare className="h-3.5 w-3.5 text-[#FF4F81]" />
                         <span>Selecionar todos ({visibleListCards.length})</span>
                       </button>
                       {selectedCardIds.length > 0 && (
                         <button
                           type="button"
                           onClick={() => setSelectedCardIds([])}
-                          className="inline-flex min-h-[34px] items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                          className="inline-flex min-h-[34px] items-center gap-1 rounded-md border-2 border-[var(--theme-border)] bg-[var(--theme-surface)] px-2.5 py-1 text-xs font-bold text-[var(--theme-ink)] hover:bg-[var(--theme-surface-alt)]"
                         >
                           <X className="h-3.5 w-3.5" />
                           <span>Limpar seleção</span>
@@ -3487,38 +3705,12 @@ export default function FlashcardsApp() {
               </div>
             )}
 
-            <div className="mb-4 grid grid-cols-2 gap-2 border-b border-slate-200 pb-4 dark:border-slate-800 sm:flex sm:flex-wrap sm:gap-2.5">
-              <button
-                type="button"
-                disabled={visibleListCards.length === 0}
-                onClick={handleExportAnki}
-                className="col-span-2 inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50 sm:col-span-1"
-              >
-                <Download className="h-4 w-4 shrink-0" />
-                <span>
-                  {safeListDeckFilter === "all"
-                    ? "Exportar para o Anki (.txt)"
-                    : `Exportar "${deckNameById.get(safeListDeckFilter) || "arquivo"}" (.txt)`}
-                </span>
-              </button>
-
-              {safeListDeckFilter === "all" && decks.length > 1 && (
-                <button
-                  type="button"
-                  disabled={cards.length === 0}
-                  onClick={handleExportSeparatedFiles}
-                  className="col-span-2 inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border border-blue-300 bg-blue-50 px-3 py-2 text-xs font-semibold text-blue-700 hover:bg-blue-100 disabled:cursor-not-allowed disabled:opacity-50 dark:border-blue-800 dark:bg-blue-950/50 dark:text-blue-300 dark:hover:bg-blue-900/50 sm:col-span-1 sm:text-sm"
-                >
-                  <Split className="h-4 w-4 shrink-0" />
-                  <span>Exportar separados (.txt)</span>
-                </button>
-              )}
-
+            <div className="mb-4 grid grid-cols-2 gap-2 border-b-2 border-[var(--theme-border)]/20 pb-4 sm:flex sm:flex-wrap sm:gap-2.5">
               <button
                 type="button"
                 disabled={cards.length < 2}
                 onClick={handleSortAZ}
-                className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-slate-100 px-3 py-2 text-xs font-semibold hover:bg-slate-200 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:hover:bg-slate-700 sm:text-sm"
+                className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border-2 border-[var(--theme-border)] bg-[var(--theme-surface-alt)] px-3 py-2 text-xs font-bold text-[var(--theme-ink)] hover:bg-[#FFD23F]/40 dark:hover:bg-[#FFD23F]/25 disabled:cursor-not-allowed disabled:opacity-50 sm:text-sm"
               >
                 <ArrowUpDown className="h-4 w-4 shrink-0" />
                 <span>Ordenar A–Z</span>
@@ -3528,7 +3720,7 @@ export default function FlashcardsApp() {
                 type="button"
                 disabled={cards.length === 0}
                 onClick={handleExportJson}
-                className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-slate-100 px-3 py-2 text-xs font-semibold hover:bg-slate-200 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:hover:bg-slate-700 sm:text-sm"
+                className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border-2 border-[var(--theme-border)] bg-[var(--theme-surface-alt)] px-3 py-2 text-xs font-bold text-[var(--theme-ink)] hover:bg-[#FFD23F]/40 dark:hover:bg-[#FFD23F]/25 disabled:cursor-not-allowed disabled:opacity-50 sm:text-sm"
               >
                 <FileJson className="h-4 w-4 shrink-0" />
                 <span>Backup JSON</span>
@@ -3537,7 +3729,7 @@ export default function FlashcardsApp() {
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
-                className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-slate-100 px-3 py-2 text-xs font-semibold hover:bg-slate-200 dark:border-slate-700 dark:bg-slate-800 dark:hover:bg-slate-700 sm:text-sm"
+                className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border-2 border-[var(--theme-border)] bg-[var(--theme-surface-alt)] px-3 py-2 text-xs font-bold text-[var(--theme-ink)] hover:bg-[#FFD23F]/40 dark:hover:bg-[#FFD23F]/25 sm:text-sm"
               >
                 <Upload className="h-4 w-4 shrink-0" />
                 <span>Restaurar JSON</span>
@@ -3547,7 +3739,7 @@ export default function FlashcardsApp() {
                 type="button"
                 disabled={cards.length === 0}
                 onClick={handleResetLevels}
-                className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-slate-100 px-3 py-2 text-xs font-semibold hover:bg-slate-200 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:hover:bg-slate-700 sm:text-sm"
+                className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border-2 border-[var(--theme-border)] bg-[var(--theme-surface-alt)] px-3 py-2 text-xs font-bold text-[var(--theme-ink)] hover:bg-[#FFD23F]/40 dark:hover:bg-[#FFD23F]/25 disabled:cursor-not-allowed disabled:opacity-50 sm:text-sm"
               >
                 <RefreshCw className="h-4 w-4 shrink-0" />
                 <span>Resetar níveis</span>
@@ -3566,12 +3758,12 @@ export default function FlashcardsApp() {
               <div
                 role="status"
                 aria-live="polite"
-                className={`mb-4 rounded-lg border px-3.5 py-2.5 text-sm font-medium ${
+                className={`mb-4 rounded-lg border-2 border-[var(--theme-border)] px-3.5 py-2.5 text-sm font-semibold text-[var(--theme-ink)] ${
                   listAlert.type === "error"
-                    ? "border-red-200 bg-red-50 text-red-700 dark:border-red-900/50 dark:bg-red-950/50 dark:text-red-300"
+                    ? "bg-[#FF4F81]/25"
                     : listAlert.type === "success"
-                      ? "border-green-200 bg-green-50 text-green-700 dark:border-green-900/50 dark:bg-green-950/50 dark:text-green-300"
-                      : "border-blue-200 bg-blue-50 text-blue-700 dark:border-blue-900/50 dark:bg-blue-950/50 dark:text-blue-300"
+                      ? "bg-[#2FD58F]/35 dark:bg-[#2FD58F]/25"
+                      : "bg-[#FFD23F]/45 dark:bg-[#FFD23F]/22"
                 }`}
               >
                 {listAlert.message}
@@ -3579,7 +3771,7 @@ export default function FlashcardsApp() {
             )}
 
             {visibleListCards.length === 0 ? (
-              <div className="py-10 text-center text-slate-600 dark:text-slate-400">
+              <div className="py-10 text-center text-[var(--theme-muted)]">
                 <p className="mb-4">
                   {cards.length === 0
                     ? "Nenhum cartão criado ainda."
@@ -3594,7 +3786,7 @@ export default function FlashcardsApp() {
                     setActiveTab("create");
                     window.setTimeout(() => wordInputRef.current?.focus(), 0);
                   }}
-                  className="inline-flex min-h-[44px] items-center justify-center rounded-lg bg-blue-600 px-5 py-2 text-sm font-semibold text-white hover:bg-blue-700"
+                  className="inline-flex min-h-[44px] items-center justify-center rounded-lg border-2 border-[#1B1340] bg-[#FF4F81] px-5 py-2 text-sm font-bold text-[#1B1340] shadow-[3px_3px_0px_var(--theme-shadow)] hover:bg-[#FF3A73]"
                 >
                   {cards.length === 0 ? "Criar primeiro cartão" : "Criar cartão neste arquivo"}
                 </button>
@@ -3611,10 +3803,10 @@ export default function FlashcardsApp() {
                   return (
                   <li
                     key={card.id}
-                    className={`flex flex-wrap items-center gap-3 rounded-lg border p-3 transition-colors ${
+                    className={`flex flex-wrap items-center gap-3 rounded-lg border-2 border-[var(--theme-border)] p-3 transition-colors ${
                       separationMode && isChecked
-                        ? "border-blue-500 bg-blue-50/70 dark:border-blue-500 dark:bg-blue-950/30"
-                        : "border-slate-200 bg-slate-50 dark:border-slate-800 dark:bg-slate-950"
+                        ? "bg-[#FFD23F]/35 dark:bg-[#FFD23F]/20 shadow-[3px_3px_0px_var(--theme-shadow)]"
+                        : "bg-[var(--theme-surface-alt)]"
                     }`}
                   >
                     {separationMode && (
@@ -3624,20 +3816,20 @@ export default function FlashcardsApp() {
                         aria-checked={isChecked}
                         aria-label={`Selecionar cartão ${displayTitle} para separar`}
                         onClick={() => handleToggleSelectCard(card.id)}
-                        className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-lg border border-slate-300 bg-white text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                        className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-lg border-2 border-[var(--theme-border)] bg-[var(--theme-surface)] text-[var(--theme-ink)] hover:bg-[#FFD23F]/40 dark:hover:bg-[#FFD23F]/25"
                       >
                         {isChecked ? (
-                          <CheckSquare className="h-5 w-5 text-blue-600 dark:text-blue-400" />
+                          <CheckSquare className="h-5 w-5 text-[#FF4F81]" />
                         ) : (
-                          <Square className="h-5 w-5 text-slate-400" />
+                          <Square className="h-5 w-5 text-[var(--theme-muted)]" />
                         )}
                       </button>
                     )}
 
                     {textMode ? (
-                      <div className="flex h-16 w-20 shrink-0 flex-col items-center justify-center gap-1 rounded-md border border-slate-200 bg-white text-slate-500 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400">
+                      <div className="flex h-16 w-20 shrink-0 flex-col items-center justify-center gap-1 rounded-md border-2 border-[#1B1340] bg-[#FFD23F] text-[#1B1340]">
                         <FileText className="h-5 w-5" />
-                        <span className="text-[11px] font-semibold">Texto</span>
+                        <span className="text-[11px] font-bold">Texto</span>
                       </div>
                     ) : (
                       /* eslint-disable-next-line @next/next/no-img-element */
@@ -3646,24 +3838,27 @@ export default function FlashcardsApp() {
                         alt={card.word}
                         referrerPolicy="no-referrer"
                         loading="lazy"
-                        className="h-16 w-20 shrink-0 rounded-md bg-slate-200 object-cover dark:bg-slate-800"
+                        className="h-16 w-20 shrink-0 rounded-md border-2 border-[var(--theme-border)] bg-[var(--theme-surface)] object-cover"
                       />
                     )}
 
                     <div className="min-w-0 flex-1">
-                      <div className="break-words text-base font-bold">
-                        {index + 1}. {displayTitle}
+                      <div className="flex items-center gap-2 break-words text-base font-bold text-[var(--theme-ink)]">
+                        <span className="inline-flex h-6 min-w-[24px] shrink-0 items-center justify-center rounded border border-[#1B1340] bg-[#FF4F81] px-1.5 text-xs font-bold tabular-nums text-[#1B1340]">
+                          {index + 1}
+                        </span>
+                        <span className="min-w-0 break-words">{displayTitle}</span>
                       </div>
-                      <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-slate-500 dark:text-slate-400">
+                      <div className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-[var(--theme-muted)]">
                         <span
-                          className={`font-semibold ${
+                          className={`rounded border border-[var(--theme-border)]/45 px-1.5 py-0.5 font-bold text-[var(--theme-ink)] ${
                             card.srs?.level === "dificil"
-                              ? "text-red-600 dark:text-red-400"
+                              ? "bg-[#FF4F81]/30"
                               : card.srs?.level === "bom"
-                                ? "text-blue-600 dark:text-blue-400"
+                                ? "bg-[#FFD23F]/50 dark:bg-[#FFD23F]/25"
                                 : card.srs?.level === "otimo"
-                                  ? "text-emerald-600 dark:text-emerald-400"
-                                  : "text-slate-600 dark:text-slate-300"
+                                  ? "bg-[#2FD58F]/45 dark:bg-[#2FD58F]/25"
+                                  : "bg-[var(--theme-surface)]"
                           }`}
                         >
                           {levelMeta.label}
@@ -3671,24 +3866,24 @@ export default function FlashcardsApp() {
                         <span aria-hidden="true">·</span>
                         <span>{reviewSummary}</span>
                         <span aria-hidden="true">·</span>
-                        <span className="inline-flex items-center gap-1 font-medium text-blue-700 dark:text-blue-400">
-                          <Folder className="h-3 w-3 shrink-0" />
+                        <span className="inline-flex items-center gap-1 font-bold text-[var(--theme-ink)]">
+                          <Folder className="h-3 w-3 shrink-0 text-[#FF4F81]" />
                           <span>{deckNameById.get(currentDeckId) || "Geral"}</span>
                         </span>
                       </div>
                       {textMode ? (
-                        <div className="mt-1 line-clamp-2 whitespace-pre-wrap break-words text-sm text-slate-600 dark:text-slate-400">
+                        <div className="mt-1 line-clamp-2 whitespace-pre-wrap break-words rounded border border-[var(--theme-border)]/35 bg-[#2FD58F]/25 dark:bg-[#2FD58F]/18 px-2 py-1 text-sm font-medium text-[var(--theme-ink)]">
                           {card.backText || card.translation}
                         </div>
                       ) : (
                         <>
                           {card.translation && (
-                            <div className="mt-1 break-words text-sm text-slate-600 dark:text-slate-400">
+                            <div className="mt-1 break-words text-sm font-medium text-[var(--theme-ink)]">
                               {card.translation}
                             </div>
                           )}
                           {card.authorName && (
-                            <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                            <div className="mt-0.5 text-xs text-[var(--theme-muted)]">
                               <Attribution
                                 authorName={card.authorName}
                                 authorUrl={card.authorUrl}
@@ -3705,7 +3900,7 @@ export default function FlashcardsApp() {
                         value={currentDeckId}
                         aria-label={`Escolher arquivo para o cartão ${displayTitle}`}
                         onChange={(e) => handleMoveSingleCardToDeck(card.id, e.target.value)}
-                        className="min-h-[44px] w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 sm:w-auto"
+                        className="min-h-[44px] w-full rounded-lg border-2 border-[var(--theme-border)] bg-[var(--theme-surface)] px-2.5 py-1.5 text-xs font-bold text-[var(--theme-ink)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--theme-border)] sm:w-auto"
                       >
                         {decks.map((deck) => (
                           <option key={deck.id} value={deck.id}>
@@ -3720,7 +3915,7 @@ export default function FlashcardsApp() {
                           disabled={index === 0}
                           onClick={() => moveCardById(card.id, -1)}
                           aria-label={`Mover cartão ${card.word} para cima`}
-                          className="inline-flex min-h-[44px] items-center justify-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-40 dark:border-slate-700 dark:bg-slate-900 dark:hover:bg-slate-800"
+                          className="inline-flex min-h-[44px] items-center justify-center gap-1 rounded-lg border-2 border-[var(--theme-border)] bg-[var(--theme-surface)] px-2.5 py-1.5 text-xs font-bold text-[var(--theme-ink)] hover:bg-[#FFD23F]/40 dark:hover:bg-[#FFD23F]/25 disabled:cursor-not-allowed disabled:opacity-40"
                         >
                           <ArrowUp className="h-3.5 w-3.5" />
                           <span>Subir</span>
@@ -3731,7 +3926,7 @@ export default function FlashcardsApp() {
                           disabled={index === visibleListCards.length - 1}
                           onClick={() => moveCardById(card.id, 1)}
                           aria-label={`Mover cartão ${card.word} para baixo`}
-                          className="inline-flex min-h-[44px] items-center justify-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-40 dark:border-slate-700 dark:bg-slate-900 dark:hover:bg-slate-800"
+                          className="inline-flex min-h-[44px] items-center justify-center gap-1 rounded-lg border-2 border-[var(--theme-border)] bg-[var(--theme-surface)] px-2.5 py-1.5 text-xs font-bold text-[var(--theme-ink)] hover:bg-[#FFD23F]/40 dark:hover:bg-[#FFD23F]/25 disabled:cursor-not-allowed disabled:opacity-40"
                         >
                           <ArrowDown className="h-3.5 w-3.5" />
                           <span>Descer</span>
@@ -3741,7 +3936,7 @@ export default function FlashcardsApp() {
                           type="button"
                           onClick={() => handleDeleteCardById(card.id)}
                           aria-label={`Excluir cartão ${card.word}`}
-                          className="inline-flex min-h-[44px] items-center justify-center gap-1 rounded-lg bg-red-50 px-2.5 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-600 hover:text-white dark:bg-red-950/60 dark:text-red-300 dark:hover:bg-red-600 dark:hover:text-white"
+                          className="inline-flex min-h-[44px] items-center justify-center gap-1 rounded-lg border-2 border-[var(--theme-border)] bg-[#FF4F81]/20 px-2.5 py-1.5 text-xs font-bold text-[var(--theme-ink)] hover:bg-[#FF4F81] hover:text-[#1B1340]"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                           <span>Excluir</span>
