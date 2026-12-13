@@ -44,7 +44,8 @@ export async function POST(req: NextRequest) {
       },
       { headers: { "Cache-Control": "private, no-store" } }
     );
-  } catch {
+  } catch (err) {
+    console.error("POST /api/auth/session error:", err);
     return NextResponse.json(
       { error: "Não foi possível confirmar sua conta no servidor." },
       { status: 500, headers: { "Cache-Control": "private, no-store" } }
@@ -75,7 +76,8 @@ export async function GET(req: NextRequest) {
       { user: workspace.user },
       { headers: { "Cache-Control": "private, no-store" } }
     );
-  } catch {
+  } catch (err) {
+    console.error("GET /api/auth/session error:", err);
     return NextResponse.json(
       { error: "Não foi possível verificar a sessão agora." },
       { status: 500, headers: { "Cache-Control": "private, no-store" } }

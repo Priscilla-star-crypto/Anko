@@ -3,9 +3,12 @@
 import { getApp, getApps, initializeApp } from "firebase/app";
 import {
   getAuth,
+  getRedirectResult,
   GoogleAuthProvider,
   signInWithPopup,
+  signInWithRedirect,
   signOut,
+  type User,
 } from "firebase/auth";
 import firebaseConfig from "../firebase-applet-config.json";
 
@@ -17,14 +20,23 @@ googleAuthProvider.setCustomParameters({ prompt: "select_account" });
 export const signInWithGoogle = () =>
   signInWithPopup(auth, googleAuthProvider);
 
+export const signInWithGoogleRedirect = () =>
+  signInWithRedirect(auth, googleAuthProvider);
+
+export const getGoogleRedirectResult = () => getRedirectResult(auth);
+
 export const logOut = () => signOut(auth);
 
 export async function authFetch(
   input: string,
-  init: RequestInit = {}
+  init: RequestInit = {},
+  userOverride?: User | null
 ): Promise<Response> {
-  await auth.authStateReady();
-  const user = auth.currentUser;
+  let user = userOverride ?? auth.currentUser;
+  if (!user) {
+    await auth.authStateReady();
+    user = auth.currentUser;
+  }
   if (!user) {
     throw new Error("Usuário não autenticado.");
   }

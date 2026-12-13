@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -11,15 +11,55 @@ import {
   ArrowLeft,
   ArrowRight,
   CheckCircle2,
+  ExternalLink,
   Loader2,
   LogIn,
   LogOut,
   WifiOff,
 } from "lucide-react";
-import { auth, authFetch, logOut, signInWithGoogle } from "@/lib/firebase";
+import {
+  auth,
+  authFetch,
+  getGoogleRedirectResult,
+  logOut,
+  signInWithGoogle,
+  signInWithGoogleRedirect,
+} from "@/lib/firebase";
 import { useOnlineStatus } from "@/hooks/useOnlineStatus";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import siteIcon from "@/public/pwa-192x192.png";
+
+function mapFirebaseAuthError(err: unknown): string {
+  const code =
+    typeof err === "object" && err && "code" in err
+      ? String((err as { code?: unknown }).code)
+      : "";
+
+  switch (code) {
+    case "auth/popup-closed-by-user":
+      return "A janela de login foi fechada antes de concluir.";
+    case "auth/cancelled-popup-request":
+      return "Uma janela de login já está aberta. Conclua ou feche a anterior.";
+    case "auth/popup-blocked":
+      return "O navegador bloqueou a janela do Google. Libere os pop-ups ou abra em uma nova aba.";
+    case "auth/operation-not-supported-in-this-environment":
+      return "Este ambiente não suporta pop-up de login. Abra em uma nova aba para entrar.";
+    case "auth/unauthorized-domain":
+      return "Este endereço ainda não está autorizado para login no Firebase.";
+    case "auth/network-request-failed":
+      return "Falha de conexão ao tentar entrar. Verifique sua internet.";
+    case "auth/too-many-requests":
+      return "Muitas tentativas seguidas. Aguarde alguns instantes e tente novamente.";
+    case "auth/user-disabled":
+      return "Esta conta foi desativada.";
+    case "auth/internal-error":
+      return "Erro ao conectar com o serviço de login do Google. Tente novamente.";
+    default:
+      return err instanceof Error
+        ? err.message
+        : "Não foi possível entrar agora. Tente novamente.";
+  }
+}
 
 export default function LoginView() {
   const router = useRouter();
@@ -29,18 +69,62 @@ export default function LoginView() {
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [showNewTabFallback, setShowNewTabFallback] = useState(false);
+
+  const syncServerSession = useCallback(async (user: User) => {
+    const response = await authFetch(
+      "/api/auth/session",
+      { method: "POST" },
+      user
+    );
+    if (!response.ok) {
+      const data = (await response.json().catch(() => null)) as {
+        error?: string;
+      } | null;
+      throw new Error(
+        data?.error || "Não foi possível entrar agora. Tente novamente."
+      );
+    }
+  }, []);
 
   useEffect(() => {
+    let active = true;
+
     const unsubscribe = onAuthStateChanged(auth, (user) => {
+      if (!active) return;
       setCurrentUser(user);
       setAuthReady(true);
     });
-    return unsubscribe;
-  }, []);
+
+    void (async () => {
+      try {
+        const redirectResult = await getGoogleRedirectResult();
+        if (!active || !redirectResult?.user) return;
+        setSubmitting(true);
+        await syncServerSession(redirectResult.user);
+        if (active) {
+          router.push("/");
+        }
+      } catch (err) {
+        if (!active) return;
+        setErrorMsg(mapFirebaseAuthError(err));
+      } finally {
+        if (active) {
+          setSubmitting(false);
+        }
+      }
+    })();
+
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [router, syncServerSession]);
 
   const handleGoogleSignIn = async () => {
     setErrorMsg(null);
     setStatusMsg(null);
+    setShowNewTabFallback(false);
 
     if (!isOnline) {
       setErrorMsg("Sem conexão com a internet no momento.");
@@ -49,38 +133,43 @@ export default function LoginView() {
 
     setSubmitting(true);
     try {
-      await signInWithGoogle();
-      const response = await authFetch("/api/auth/session", {
-        method: "POST",
-      });
-      if (!response.ok) {
-        const data = (await response.json().catch(() => null)) as {
-          error?: string;
-        } | null;
-        throw new Error(
-          data?.error || "Não foi possível entrar agora. Tente novamente."
-        );
-      }
+      const credential = await signInWithGoogle();
+      await syncServerSession(credential.user);
       router.push("/");
     } catch (err) {
       const code =
         typeof err === "object" && err && "code" in err
           ? String((err as { code?: unknown }).code)
           : "";
-      if (code === "auth/popup-closed-by-user") {
-        setErrorMsg("Login cancelado.");
-      } else if (code === "auth/popup-blocked") {
-        setErrorMsg("Libere os pop-ups do navegador para entrar.");
-      } else if (code === "auth/network-request-failed") {
-        setErrorMsg("Falha de conexão ao tentar entrar.");
-      } else {
-        setErrorMsg(
-          err instanceof Error
-            ? err.message
-            : "Não foi possível entrar agora. Tente novamente."
-        );
+
+      const inIframe =
+        typeof window !== "undefined" && window.self !== window.top;
+
+      if (
+        (code === "auth/popup-blocked" ||
+          code === "auth/operation-not-supported-in-this-environment") &&
+        !inIframe
+      ) {
+        try {
+          await signInWithGoogleRedirect();
+          return;
+        } catch (redirectErr) {
+          setErrorMsg(mapFirebaseAuthError(redirectErr));
+          setSubmitting(false);
+          return;
+        }
       }
-    } finally {
+
+      if (
+        inIframe &&
+        (code === "auth/popup-blocked" ||
+          code === "auth/operation-not-supported-in-this-environment" ||
+          code === "auth/internal-error")
+      ) {
+        setShowNewTabFallback(true);
+      }
+
+      setErrorMsg(mapFirebaseAuthError(err));
       setSubmitting(false);
     }
   };
@@ -225,10 +314,23 @@ export default function LoginView() {
               {errorMsg && (
                 <div
                   role="alert"
-                  className="mt-4 flex items-start gap-2 rounded-lg border-2 border-[var(--theme-border)] bg-[#FF4F81]/20 px-3 py-2.5 text-xs font-semibold text-[var(--theme-ink)]"
+                  className="mt-4 space-y-2 rounded-lg border-2 border-[var(--theme-border)] bg-[#FF4F81]/20 px-3 py-2.5 text-xs font-semibold text-[var(--theme-ink)]"
                 >
-                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[#FF4F81]" />
-                  <span>{errorMsg}</span>
+                  <div className="flex items-start gap-2">
+                    <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[#FF4F81]" />
+                    <span>{errorMsg}</span>
+                  </div>
+                  {showNewTabFallback && (
+                    <a
+                      href="/login"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 rounded-md border border-[var(--theme-border)] bg-[var(--theme-surface)] px-2.5 py-1.5 text-xs font-bold text-[var(--theme-ink)] hover:bg-[var(--theme-surface-alt)]"
+                    >
+                      <ExternalLink className="h-3.5 w-3.5 shrink-0" />
+                      <span>Abrir login em nova aba</span>
+                    </a>
+                  )}
                 </div>
               )}
 

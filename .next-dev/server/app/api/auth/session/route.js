@@ -30,7 +30,7 @@ eval("__webpack_require__.a(module, async (__webpack_handle_async_dependencies__
 /***/ ((module) => {
 
 "use strict";
-module.exports = /*#__PURE__*/JSON.parse('{"projectId":"crucial-stack-f5gvv","appId":"1:791531712514:web:4ec190b7fb4aeb7505771b","apiKey":"AIzaSyBuao7YiTcSXuJ_o88xdiCo6GvzwLJJpX4","authDomain":"crucial-stack-f5gvv.firebaseapp.com","storageBucket":"crucial-stack-f5gvv.firebasestorage.app","messagingSenderId":"791531712514","measurementId":"","oAuthClientId":"791531712514-vc60fc2uh38t7nf30sh016hdj79bcsvn.apps.googleusercontent.com","recaptchaSiteKey":""}');
+module.exports = /*#__PURE__*/JSON.parse('{"projectId":"crucial-stack-f5gvv","appId":"1:791531712514:web:4ec190b7fb4aeb7505771b","apiKey":"AIzaSyBuao7YiTcSXuJ_o88xdiCo6GvzwLJJpX4","authDomain":"crucial-stack-f5gvv.firebaseapp.com","firestoreDatabaseId":"ai-studio-flashcardsdeingl-10505924-5462-4cd5-9a8b-7e8380b3d672","storageBucket":"crucial-stack-f5gvv.firebasestorage.app","messagingSenderId":"791531712514","measurementId":"","oAuthClientId":"791531712514-vc60fc2uh38t7nf30sh016hdj79bcsvn.apps.googleusercontent.com","recaptchaSiteKey":""}');
 
 /***/ }),
 
